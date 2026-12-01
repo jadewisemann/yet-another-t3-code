@@ -16,7 +16,9 @@
 - **정리(settle)**: `Cmd-E`로 열린 스레드를 settle하면 맨 아래 Settled 섹션으로 옮겨지고, 다시 누르면 원래 섹션으로 돌아옵니다. 자동 settle은 없어서 사용자가 settle한 스레드만 옮겨지며, settle한 스레드에 메시지를 보내면 다시 원래 섹션으로 돌아옵니다. Settled 섹션은 처음에 접혀 있고 `Cmd-Shift-E`로 펼칩니다.
 - 대화 보기와 실시간 스트리밍, 메시지 보내기 (실행 중이면 대기열에 추가)
 - 새 스레드 시작 (같은 프로젝트에서 최근에 쓴 모델과 실행 모드를 재사용하고, 처음에는 Codex 기본 모델을 사용). 제목은 첫 메시지를 보고 Codex가 지어 줍니다.
-- **모델 선택**: 새 스레드를 시작할 때 입력창 아래의 모델 버튼이나 `Cmd-Shift-M`으로 Codex 모델(GPT-6 Astra, GPT-6.1 Sol, GPT-6 Luna)과 Claude 모델(Opus 5.5, Sonnet 5.5, Fable 5.2, Haiku 5.5)을 차례로 바꿉니다. 이미 시작한 스레드는 처음 고른 모델을 계속 씁니다.
+- **모델 선택**: 새 스레드를 시작할 때 입력창 아래의 모델 버튼을 누르면 Codex 모델(GPT-6 Astra, GPT-6.1 Sol, GPT-6 Luna)과 Claude 모델(Opus 5.5, Sonnet 5.5, Fable 5.2, Haiku 5.5) 목록이 열리고, `Cmd-Shift-M`은 다음 모델로 바로 넘어갑니다. 이 컴퓨터에 설치되지 않은 프로바이더의 모델은 고를 수 없고, 기본 모델도 설치된 프로바이더에서 고릅니다. 이미 시작한 스레드는 처음 고른 모델을 계속 씁니다.
+- **첫 실행 점검**: 스레드를 열지 않은 화면에 서버 연결, Codex CLI와 Claude Code의 설치 여부와 버전, 프로젝트 추가 여부를 보여 줍니다. 빠진 것이 있으면 무엇을 설치해야 하는지 함께 나오고, Check again으로 다시 확인합니다.
+- **실패 이유 표시**: 에이전트를 시작하지 못했거나 턴이 실패하면, 그 이유가 대화에 빨간 상자로 나옵니다.
 - **worktree 스레드**: 새 스레드를 시작할 때 입력창 아래의 Project folder 버튼이나 `Cmd-Alt-W`로 New worktree를 고르면, 서버가 현재 HEAD에서 임시 브랜치(`t3/…`)를 만들고 `~/.yatt/server/worktrees/<저장소>/` 아래에 git worktree를 만든 뒤 그 안에서 에이전트를 실행합니다. 열린 스레드는 입력창 아래에 브랜치를 표시합니다.
 - **스레드 이름 변경**: `F2`, 헤더의 Rename 버튼, 제목이나 목록 항목 더블클릭
 - **변경 내용 보기**: 헤더의 Changes 버튼이나 `Cmd-Shift-D`로 스레드가 바꾼 파일의 diff를 오른쪽 패널에 엽니다. 처음에는 방금 끝난 턴(이번 턴)의 변경을 보여 주고, `Cmd-Alt-D`를 누르면 모든 턴의 변경을 합쳐서 봅니다. 에이전트가 턴 도중에 스스로 만든 git worktree(`git worktree add`, Claude Code의 worktree 등)의 변경도 "Worktree <브랜치>" 제목 아래에 함께 표시됩니다. 턴이 끝나면 자동으로 갱신됩니다.
@@ -59,7 +61,7 @@ macOS 앱 안에 `yatt-server`가 `YATT.app/Contents/Resources/yatt-server`로 �
 
 서버 데이터는 `~/.yatt/server`에 저장됩니다(`YATT_SERVER_HOME`으로 변경 가능). T3 Code의 `~/.t3`와는 따로 두므로, 두 서버가 같은 데이터베이스를 건드리지 않습니다. 그래서 T3 Code에서 만든 프로젝트와 스레드는 보이지 않으며, 프로젝트는 YATT에서 다시 추가해야 합니다. 서버 출력은 설정 폴더의 `server.log`에 남습니다. 터미널에서 `yatt pair`를 실행해도 같은 방식으로 연결 정보를 만듭니다.
 
-에이전트로 쓰는 Codex CLI는 `PATH`의 `codex`를 사용합니다(`YATT_CODEX_BIN`으로 변경 가능).
+에이전트로 쓰는 Codex CLI는 `PATH`의 `codex`, Claude Code는 `claude`를 사용합니다(`YATT_CODEX_BIN`, `YATT_CLAUDE_BIN`으로 변경 가능). Finder에서 연 앱은 짧은 `PATH`만 받기 때문에, 서버는 시작할 때 로그인 셸의 `PATH`와 Homebrew, `~/.local/bin` 같은 설치 폴더를 덧붙여서 찾습니다.
 
 ### 다른 컴퓨터의 서버에 연결하는 경우
 

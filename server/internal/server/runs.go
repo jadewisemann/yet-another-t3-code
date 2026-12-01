@@ -168,6 +168,7 @@ type runState struct {
 	preparing     bool               // the run waits for its workspace and has no checkpoint scope yet
 	prepOrdinal   int                // the workspace preparation item's ordinal
 	wtStart       *worktreeTurnStart // the session worktrees before the turn
+	failure       string             // why the provider failed the turn, when it said
 }
 
 type checkpointInfo struct {
@@ -795,11 +796,11 @@ func (rn *runner) ensureClient(ctx context.Context, cwd string) (*codex.Client, 
 	}
 	c, err := codex.Start(rn.codexBinary(), cwd, os.Environ(), os.Stderr)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(missingBinaryHint("Codex CLI", rn.codexBinary(), err))
 	}
 	if _, err := c.Initialize(ctx, Version); err != nil {
 		c.Close()
-		return nil, err
+		return nil, fmt.Errorf("Codex CLI did not start (%w). Run `codex` in a terminal to check that it works and that you are signed in", err)
 	}
 	rn.client = c
 	return c, nil
@@ -997,6 +998,13 @@ func (rn *runner) finish(ctx context.Context, r *runState, turnStatus string) er
 		ended = append(ended, event{cause: sessionCause, typ: "provider-thread.updated", runID: r.ids.run, nodeID: r.ids.root,
 			driver: r.driver, payload: r.providerThread(ptStatus)})
 	}
+	if runStatus == "failed" {
+		message := r.failure
+		if message == "" {
+			message = "The agent ended the turn with an error."
+		}
+		ended = append(ended, event{typ: "turn-item.updated", runID: r.ids.run, nodeID: r.ids.root, payload: r.errorItem("provider_error", message, done)})
+	}
 	ended = append(ended, event{typ: "run-attempt.updated", runID: r.ids.run, nodeID: r.ids.root, payload: r.attemptPayload(runStatus, done)})
 	r.mu.Lock()
 	request := r.stopRequest
@@ -1080,12 +1088,29 @@ func (rn *runner) finish(ctx context.Context, r *runState, turnStatus string) er
 func (rn *runner) fail(r *runState, cause error) {
 	ctx := context.Background()
 	done := store.Now()
+	message := "The run failed."
+	if cause != nil {
+		message = cause.Error()
+	}
 	_ = r.append(ctx,
+		event{typ: "turn-item.updated", runID: r.ids.run, nodeID: r.ids.root, payload: r.errorItem("provider_error", message, done)},
 		event{typ: "run-attempt.updated", runID: r.ids.run, nodeID: r.ids.root, payload: r.attemptPayload("failed", done)},
 		event{typ: "run.updated", runID: r.ids.run, nodeID: r.ids.root, payload: r.runPayload("failed", done, nil)},
 		event{typ: "node.updated", runID: r.ids.run, nodeID: r.ids.root, payload: r.rootNode("failed", done)},
 	)
-	_ = cause
+}
+
+// errorItem is the turn item that tells the user why a run failed
+// (upstream's `error` turn item).
+func (r *runState) errorItem(class, message, at string) map[string]any {
+	return map[string]any{
+		"id": "turn-item:run:" + encodeURIComponent(r.ids.run) + ":error", "threadId": r.ids.thread,
+		"runId": r.ids.run, "nodeId": r.ids.root, "providerThreadId": r.ids.providerThread,
+		"providerTurnId": nilIfEmpty(r.currentTurn()), "nativeItemRef": nil, "parentItemId": nil,
+		"ordinal": r.nextItemOrdinal(), "status": "failed", "title": "Error",
+		"startedAt": at, "completedAt": at, "updatedAt": at, "type": "error",
+		"failure": map[string]any{"class": class, "message": message, "code": nil, "retryable": nil},
+	}
 }
 
 // failPreparation ends a deferred run whose workspace could not be made.

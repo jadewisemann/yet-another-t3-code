@@ -26,6 +26,8 @@ pub mod method {
     pub const TERMINAL_OPEN: &str = "terminal.open";
     /// A yatt-server extension: the pull requests of a thread's branches.
     pub const GET_THREAD_PULL_REQUESTS: &str = "yatt.getThreadPullRequests";
+    /// A yatt-server extension: whether each agent CLI is installed and runs.
+    pub const GET_PROVIDERS: &str = "yatt.getProviders";
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -533,6 +535,99 @@ pub enum ThreadStreamItem {
     Unknown,
 }
 
+/// An `error` turn item, which says why a run failed, as a message in the conversation
+/// with the role `error`.
+pub fn error_message_from_item(item: &Value) -> Option<ConversationMessage> {
+    if item.get("type")?.as_str()? != "error" {
+        return None;
+    }
+    let text = item
+        .pointer("/failure/message")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or("The run failed.")
+        .to_string();
+    let created_at = item
+        .get("startedAt")
+        .or_else(|| item.get("updatedAt"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    Some(ConversationMessage {
+        id: item.get("id")?.as_str()?.to_string(),
+        role: "error".into(),
+        text,
+        streaming: false,
+        created_at,
+        workflow_script: None,
+        attachments: Vec::new(),
+    })
+}
+
+/// Reads a `turn-item.updated` event if its item is an `error` item.
+pub fn error_message_from_event(event: &Value) -> Option<ConversationMessage> {
+    if event.get("type")?.as_str()? != "turn-item.updated" {
+        return None;
+    }
+    error_message_from_item(event.get("payload")?)
+}
+
+/// Whether an agent CLI can run on the server's machine (`yatt.getProviders`).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderStatus {
+    pub instance_id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub install_url: Option<String>,
+}
+
+pub fn providers_from(value: &Value) -> Vec<ProviderStatus> {
+    value
+        .get("providers")
+        .and_then(|p| serde_json::from_value(p.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// The provider instance of a model selection.
+pub fn selection_instance(selection: &Value) -> &str {
+    selection
+        .get("instanceId")
+        .or_else(|| selection.get("provider"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+/// The display name of a provider instance.
+pub fn provider_label(instance: &str) -> &'static str {
+    match instance {
+        "codex" => "Codex",
+        "claudeAgent" => "Claude",
+        _ => "Other",
+    }
+}
+
+/// The first model of the first usable provider, for a selection whose provider is not
+/// usable. `None` when the selection is usable or nothing is.
+pub fn usable_model(selection: &Value, usable: &dyn Fn(&str) -> bool) -> Option<Value> {
+    if usable(selection_instance(selection)) {
+        return None;
+    }
+    MODEL_CHOICES
+        .iter()
+        .find(|(i, _, _)| usable(i))
+        .map(|(i, m, _)| model_selection(i, m))
+}
+
 /// The only thread events this client reads; everything else is ignored.
 pub fn message_from_event(event: &Value) -> Option<ConversationMessage> {
     if event.get("type")?.as_str()? != "message.updated" {
@@ -781,16 +876,29 @@ pub fn model_label(selection: &Value) -> String {
 
 /// The model after `selection` in MODEL_CHOICES, wrapping around; the first one when
 /// `selection` is not listed.
+#[cfg(test)]
 pub fn next_model(selection: &Value) -> Value {
-    let instance = selection
-        .get("instanceId")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    next_usable_model(selection, &|_| true)
+}
+
+/// Like [`next_model`], skipping models whose provider is not usable. When no provider is
+/// usable it behaves like [`next_model`].
+pub fn next_usable_model(selection: &Value, usable: &dyn Fn(&str) -> bool) -> Value {
+    let instance = selection_instance(selection);
     let model = selection.get("model").and_then(Value::as_str).unwrap_or("");
-    let next = MODEL_CHOICES
+    let usable = |i: &str| usable(i) || !MODEL_CHOICES.iter().any(|(i, _, _)| usable(i));
+    let start = MODEL_CHOICES
         .iter()
-        .position(|(i, m, _)| *i == instance && *m == model)
-        .map_or(0, |i| (i + 1) % MODEL_CHOICES.len());
+        .position(|(i, m, _)| *i == instance && *m == model);
+    let n = MODEL_CHOICES.len();
+    let order: Vec<usize> = match start {
+        Some(at) => (1..=n).map(|k| (at + k) % n).collect(),
+        None => (0..n).collect(),
+    };
+    let next = order
+        .into_iter()
+        .find(|&k| usable(MODEL_CHOICES[k].0))
+        .unwrap_or(0);
     let (i, m, _) = MODEL_CHOICES[next];
     model_selection(i, m)
 }
@@ -911,6 +1019,21 @@ mod model_tests {
         assert_eq!(next_model(&last), first);
         assert_eq!(next_model(&model_selection("codex", "unknown")), first);
         assert_eq!(model_label(&model_selection("codex", "gpt-9")), "gpt-9");
+        let claude_only = |i: &str| i == "claudeAgent";
+        assert_eq!(
+            next_usable_model(&model_selection("codex", "gpt-6-astra"), &claude_only),
+            model_selection("claudeAgent", "claude-opus-5-5")
+        );
+        assert_eq!(
+            next_usable_model(&last, &claude_only),
+            model_selection("claudeAgent", "claude-opus-5-5")
+        );
+        assert_eq!(
+            usable_model(&first, &claude_only),
+            Some(model_selection("claudeAgent", "claude-opus-5-5"))
+        );
+        assert_eq!(usable_model(&last, &claude_only), None);
+        assert_eq!(next_usable_model(&first, &|_| false), next_model(&first));
     }
 }
 
@@ -1072,5 +1195,16 @@ mod tests {
         assert!(item.is_question());
         assert_eq!(item.questions[0].options[0].label, "Red");
         assert!(request_from_item(&json!({ "type": "user_message", "id": "x" })).is_none());
+        let error = error_message_from_event(&json!({
+            "type": "turn-item.updated",
+            "payload": {
+                "id": "turn-item:run:r1:error", "type": "error", "startedAt": "2026-12-01T00:00:00Z",
+                "failure": { "class": "provider_error", "message": "codex is not installed" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(error.role, "error");
+        assert_eq!(error.text, "codex is not installed");
+        assert!(error_message_from_item(&json!({ "type": "checkpoint", "id": "c" })).is_none());
     }
 }

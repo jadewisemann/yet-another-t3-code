@@ -588,6 +588,9 @@ func (t *turn) notification(ctx context.Context, n codex.Notification) (bool, er
 		Turn     struct {
 			ID     string `json:"id"`
 			Status string `json:"status"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
 		} `json:"turn"`
 		Item          codexItem `json:"item"`
 		StartedAtMs   int64     `json:"startedAtMs"`
@@ -689,6 +692,9 @@ func (t *turn) notification(ctx context.Context, n codex.Notification) (bool, er
 	case "turn/completed":
 		if err := t.flush(ctx); err != nil {
 			return true, err
+		}
+		if p.Turn.Error != nil && p.Turn.Error.Message != "" {
+			r.failure = p.Turn.Error.Message
 		}
 		return true, t.rn.finish(ctx, r, p.Turn.Status)
 	}

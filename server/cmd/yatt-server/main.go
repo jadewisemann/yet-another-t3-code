@@ -71,6 +71,9 @@ func serve(args []string) {
 	if fs.NArg() > 0 {
 		cwd = fs.Arg(0)
 	}
+	// Opened from Finder, the app hands us launchd's short PATH; take the
+	// login shell's so `codex`, `claude`, `node`, and `gh` are found.
+	server.AdoptLoginShellPath()
 	s, err := server.New(server.Config{BaseDir: *baseDir, Host: *host, Port: *port, Cwd: cwd})
 	if err != nil {
 		fatal(err)
