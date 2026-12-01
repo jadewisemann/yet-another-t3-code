@@ -61,6 +61,10 @@ actions!(
         DeclineRequest,
         /// Open the next thread that waits for an approval or an answer.
         NextWaiting,
+        /// Find a thread by title, project or section.
+        QuickOpen,
+        /// Find and run a command.
+        CommandPalette,
         /// Archive the open thread.
         ArchiveThread,
         /// Settle the open thread, or bring a settled one back.
@@ -134,6 +138,9 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("Workspace")),
         KeyBinding::new("secondary-.", StopThread, Some("Workspace")),
         KeyBinding::new("secondary-shift-j", NextWaiting, Some("Workspace")),
+        KeyBinding::new("secondary-p", QuickOpen, Some("Workspace")),
+        KeyBinding::new("secondary-k", QuickOpen, Some("Workspace")),
+        KeyBinding::new("secondary-shift-p", CommandPalette, Some("Workspace")),
         // The approval card, while it has focus.
         KeyBinding::new("enter", ApproveRequest, Some("RespondCard")),
         KeyBinding::new("alt-enter", ApproveForSession, Some("RespondCard")),

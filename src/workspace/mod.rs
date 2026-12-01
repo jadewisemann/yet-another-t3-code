@@ -17,6 +17,7 @@
 mod composer;
 mod header;
 mod onboarding;
+mod palette;
 mod respond;
 mod review;
 mod shortcuts;
@@ -137,6 +138,10 @@ pub struct Workspace {
     /// cannot (T3 Code itself).
     providers: Option<Vec<protocol::ProviderStatus>>,
     providers_loading: bool,
+    /// Quick open or the command palette, while it is open.
+    palette: Option<palette::PaletteState>,
+    /// The sidebar's right-click menu: the thread and where it opened.
+    thread_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// The toolbar menu open under the composer, if any.
     composer_menu: Option<ComposerMenu>,
     /// The selected row of the slash menu.
@@ -267,6 +272,8 @@ impl Workspace {
             pull_requests: PullRequests::default(),
             providers: None,
             providers_loading: false,
+            palette: None,
+            thread_menu: None,
             composer_menu: None,
             slash_index: 0,
             pair_input,
@@ -437,6 +444,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::approve_for_session))
             .on_action(cx.listener(Self::decline_request))
             .on_action(cx.listener(Self::next_waiting))
+            .on_action(cx.listener(Self::quick_open))
+            .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::archive_thread))
             .on_action(cx.listener(Self::toggle_settled))
             .on_action(cx.listener(Self::move_to_section))
@@ -484,5 +493,7 @@ impl Render for Workspace {
         .when(self.shortcuts_visible, |el| {
             el.child(self.render_shortcuts(p, window))
         })
+        .children(self.render_thread_menu(p, window, cx))
+        .children(self.render_palette(p, window, cx))
     }
 }

@@ -491,6 +491,7 @@ impl Workspace {
                     let settled = thread.is_settled();
 
                     let thread_id = thread.id.clone();
+                    let menu_id = thread.id.clone();
                     let state = thread.state(self.seen_runs.get(&thread.id).map(String::as_str));
                     list = list.child(
                         div()
@@ -532,6 +533,14 @@ impl Workspace {
                                         .child("needs you"),
                                 )
                             })
+                            .on_mouse_down(
+                                gpui::MouseButton::Right,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    this.thread_menu = Some((menu_id.clone(), event.position));
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 this.select_thread(Some(thread_id.clone()), window, cx);
                                 if event.click_count() >= 2 {
@@ -667,9 +676,102 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// Runs a thread command from the right-click menu on that thread.
+    fn thread_menu_run(
+        &mut self,
+        thread_id: String,
+        action: Box<dyn gpui::Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.thread_menu = None;
+        self.select_thread(Some(thread_id), window, cx);
+        window.dispatch_action(action, cx);
+        cx.notify();
+    }
+
+    /// The right-click menu of a sidebar thread: the commands that act on one thread.
+    pub(super) fn render_thread_menu(
+        &self,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (thread_id, position) = self.thread_menu.clone()?;
+        let thread = self.threads.get(&thread_id)?;
+        let settle = if thread.is_settled() {
+            "Move back from Settled"
+        } else {
+            "Settle"
+        };
+        let entries: [(&str, Box<dyn gpui::Action>); 4] = [
+            ("Rename", Box::new(RenameThread)),
+            ("Move to section…", Box::new(MoveToSection)),
+            (settle, Box::new(ToggleSettled)),
+            ("Archive", Box::new(ArchiveThread)),
+        ];
+        let mut menu = div()
+            .id("thread-menu")
+            .absolute()
+            .left(position.x)
+            .top(position.y)
+            .w(px(220.))
+            .p_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.surface)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .text_sm()
+            .on_click(|_, _, cx| cx.stop_propagation());
+        for (i, (label, action)) in entries.into_iter().enumerate() {
+            let keys = keys_for(window, action.as_ref());
+            let id = thread_id.clone();
+            menu = menu.child(
+                div()
+                    .id(("thread-menu-item", i))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .flex()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.row_hover))
+                    .child(label.to_string())
+                    .child(div().text_xs().text_color(p.muted).child(keys))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.thread_menu_run(id.clone(), action.boxed_clone(), window, cx)
+                    })),
+            );
+        }
+        Some(
+            div()
+                .id("thread-menu-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                        this.thread_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.thread_menu = None;
+                    cx.notify();
+                }))
+                .child(menu)
+                .into_any_element(),
+        )
+    }
+}
+
 /// A thread's state in the sidebar: nothing when idle, a ring while it runs, a red dot when
 /// it waits for the user, and an accent dot when a run finished unseen.
-fn status_icon(state: ThreadState, p: Palette) -> gpui::Div {
+pub(super) fn status_icon(state: ThreadState, p: Palette) -> gpui::Div {
     let icon = div().flex_none().size(px(8.)).rounded_full();
     match state {
         ThreadState::Idle => icon,

@@ -13,15 +13,29 @@ impl Workspace {
     }
 
     pub(super) fn render_shortcuts(&self, p: Palette, window: &Window) -> AnyElement {
-        let mut rows = div().flex().flex_col().gap_1();
+        let mut rows = div()
+            .id("shortcut-rows")
+            .max_h(px(560.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
         for command in COMMANDS {
             let keys = keys_for(window, command.action().as_ref());
             rows = rows.child(
                 div()
                     .flex()
                     .justify_between()
-                    .gap_6()
-                    .child(command.title)
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(command.title),
+                    )
                     .child(div().text_color(p.muted).child(if keys.is_empty() {
                         "unbound".to_string()
                     } else {
@@ -33,7 +47,7 @@ impl Workspace {
             .absolute()
             .top(px(64.))
             .right(px(24.))
-            .w(px(360.))
+            .w(px(420.))
             .p_4()
             .rounded_xl()
             .border_1()

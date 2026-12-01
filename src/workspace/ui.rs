@@ -72,15 +72,16 @@ pub(super) fn primary_button(
 }
 
 /// The keys for an action as hints show them, or nothing when it has none. Actions bound
-/// only on the approval card are found there.
+/// only on the approval card or in the terminal are found there.
 pub(super) fn keys_for(window: &gpui::Window, action: &dyn gpui::Action) -> String {
     let keys = window.keystroke_text_for(action);
     if keys != action.name() {
         return keys;
     }
-    gpui::KeyContext::parse("RespondCard")
-        .ok()
-        .and_then(|context| {
+    ["RespondCard", "Terminal"]
+        .into_iter()
+        .filter_map(|name| gpui::KeyContext::parse(name).ok())
+        .find_map(|context| {
             window.highest_precedence_binding_for_action_in_context(action, context)
         })
         .map(|binding| {
