@@ -53,6 +53,14 @@ actions!(
         ClearTerminal,
         /// Stop the running turn in the open thread.
         StopThread,
+        /// Approve the open thread's waiting request.
+        ApproveRequest,
+        /// Approve the waiting request and the same kind for the rest of the session.
+        ApproveForSession,
+        /// Deny the open thread's waiting request.
+        DeclineRequest,
+        /// Open the next thread that waits for an approval or an answer.
+        NextWaiting,
         /// Archive the open thread.
         ArchiveThread,
         /// Settle the open thread, or bring a settled one back.
@@ -125,6 +133,11 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-alt-d", ToggleDiffScope, Some("Workspace")),
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("Workspace")),
         KeyBinding::new("secondary-.", StopThread, Some("Workspace")),
+        KeyBinding::new("secondary-shift-j", NextWaiting, Some("Workspace")),
+        // The approval card, while it has focus.
+        KeyBinding::new("enter", ApproveRequest, Some("RespondCard")),
+        KeyBinding::new("alt-enter", ApproveForSession, Some("RespondCard")),
+        KeyBinding::new("escape", DeclineRequest, Some("RespondCard")),
         KeyBinding::new(
             "secondary-shift-backspace",
             ArchiveThread,

@@ -69,6 +69,25 @@ impl Workspace {
         self.select_thread(next, window, cx);
     }
 
+    /// Redraws the header once a second while the open thread runs.
+    pub(super) fn sync_ticker(&mut self, cx: &mut Context<Self>) {
+        let working = self.current_thread().is_some_and(|t| t.is_working());
+        if !working {
+            self._ticker = None;
+        } else if self._ticker.is_none() {
+            self._ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
     pub(super) fn render_header(
         &self,
         p: Palette,
@@ -150,6 +169,18 @@ impl Workspace {
         let working = thread.is_some_and(|t| t.is_working());
         let attention = thread.is_some_and(|t| t.needs_attention());
         let editing = self.renaming || self.choosing_section;
+        // How long the run in progress has gone on.
+        let elapsed = thread
+            .filter(|t| t.is_working())
+            .and_then(|t| t.activity_run_started_at.as_deref())
+            .and_then(crate::activity::parse_time)
+            .map(|start| {
+                format!(
+                    " · {}",
+                    crate::activity::format_duration(crate::activity::now_seconds() - start)
+                )
+            })
+            .unwrap_or_default();
         let section_label = thread.map(|t| match (&t.section, t.is_settled()) {
             (_, true) => "Settled".to_string(),
             (Some(name), false) if !name.trim().is_empty() => name.clone(),
@@ -215,9 +246,11 @@ impl Workspace {
             })
             .children(pr_buttons)
             .when(attention, |el| {
-                el.child(chip("Needs your answer below", p.danger, p))
+                el.child(chip(&format!("Waiting for you{elapsed}"), p.danger, p))
             })
-            .when(working, |el| el.child(chip("Working…", p.working, p)))
+            .when(working && !attention, |el| {
+                el.child(chip(&format!("Working{elapsed}"), p.working, p))
+            })
             // With the changes panel open there is little room: F2 and the panel's own
             // Close button cover these two.
             .when(thread.is_some() && !editing && self.diff.is_none(), |el| {

@@ -1,7 +1,9 @@
+mod activity;
 mod commands;
 mod config;
 mod keymap;
 mod local;
+mod markdown;
 mod protocol;
 mod rpc;
 mod terminal;

@@ -50,7 +50,7 @@ use crate::local;
 
 use crate::protocol::{
     self, ConversationMessage, DiffLineKind, ProjectShell, PullRequest, RequestItem, SectionKey,
-    ShellStreamItem, ThreadShell, ThreadStreamItem, TurnLedger,
+    ShellStreamItem, ThreadShell, ThreadState, ThreadStreamItem, TurnLedger,
 };
 
 use crate::rpc::{self, RpcEvent, RpcHandle};
@@ -100,6 +100,18 @@ pub struct Workspace {
     messages_loaded: bool,
     /// Approvals and questions in the open thread, by turn item id.
     requests: Vec<RequestItem>,
+    /// What the agent did in the open thread, in time order.
+    activities: Vec<crate::activity::Activity>,
+    /// Activity groups opened in the timeline, by their first activity's id.
+    expanded_activity: HashSet<String>,
+    /// The latest run of each thread that the user saw finish, by thread id.
+    seen_runs: HashMap<String, String>,
+    /// The approval card takes Enter, Option-Enter and Escape while it has focus.
+    respond_focus: FocusHandle,
+    /// The approval the card last took focus for.
+    focused_request: Option<String>,
+    /// Redraws once a second while the open thread runs, for the elapsed time.
+    _ticker: Option<Task<()>>,
     /// Runs and checkpoints of the open thread, to know its latest turn.
     turns: TurnLedger,
     /// Set while the diff panel is open.
@@ -232,6 +244,12 @@ impl Workspace {
             messages: Vec::new(),
             messages_loaded: false,
             requests: Vec::new(),
+            activities: Vec::new(),
+            expanded_activity: HashSet::new(),
+            seen_runs: HashMap::new(),
+            respond_focus: cx.focus_handle(),
+            focused_request: None,
+            _ticker: None,
             turns: TurnLedger::default(),
             diff: None,
             terminal: None,
@@ -325,6 +343,8 @@ impl Workspace {
         if self.selected_thread != thread_id {
             self.selected_thread = thread_id.clone();
             self.messages.clear();
+            self.activities.clear();
+            self.requests.clear();
             self.messages_loaded = false;
             self.turns = TurnLedger::default();
             self.refresh_diff();
@@ -339,7 +359,11 @@ impl Workspace {
         {
             rpc.dispatch("Mark visited", protocol::visit_thread(thread_id));
         }
+        self.mark_seen();
         window.focus(&self.composer.focus_handle(cx));
+        self.focused_request = None;
+        self.focus_request(window, cx);
+        self.sync_ticker(cx);
         cx.notify();
     }
 
@@ -409,6 +433,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::clear_terminal))
             .on_action(cx.listener(Self::toggle_shortcuts))
             .on_action(cx.listener(Self::stop_thread))
+            .on_action(cx.listener(Self::approve_request))
+            .on_action(cx.listener(Self::approve_for_session))
+            .on_action(cx.listener(Self::decline_request))
+            .on_action(cx.listener(Self::next_waiting))
             .on_action(cx.listener(Self::archive_thread))
             .on_action(cx.listener(Self::toggle_settled))
             .on_action(cx.listener(Self::move_to_section))
@@ -437,7 +465,7 @@ impl Render for Workspace {
             .flex_col()
             .child(self.render_header(p, window, cx))
             .child(self.render_messages(p, cx))
-            .children(self.render_requests(p, cx))
+            .children(self.render_requests(p, window, cx))
             .child(self.render_composer(p, window, cx))
             .children(self.render_terminal(p, window, cx));
 

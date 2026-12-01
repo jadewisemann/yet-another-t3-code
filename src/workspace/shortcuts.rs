@@ -15,7 +15,7 @@ impl Workspace {
     pub(super) fn render_shortcuts(&self, p: Palette, window: &Window) -> AnyElement {
         let mut rows = div().flex().flex_col().gap_1();
         for command in COMMANDS {
-            let keys = window.keystroke_text_for(command.action().as_ref());
+            let keys = keys_for(window, command.action().as_ref());
             rows = rows.child(
                 div()
                     .flex()

@@ -31,6 +31,10 @@ pub enum Needs {
     Running,
     /// No thread is open: the composer starts a new one.
     NewThread,
+    /// The open thread waits for an approval.
+    Approval,
+    /// Another thread waits for the user.
+    OtherWaiting,
 }
 
 impl Command {
@@ -88,6 +92,20 @@ pub static COMMANDS: &[Command] = &[
         .needs(Needs::Thread),
     Command::new("settle", "Settle / unsettle thread", boxed::<ToggleSettled>).needs(Needs::Thread),
     Command::new("stop", "Stop turn", boxed::<StopThread>).needs(Needs::Running),
+    Command::new("approve", "Approve the request", boxed::<ApproveRequest>).needs(Needs::Approval),
+    Command::new(
+        "approve-session",
+        "Approve, and allow the same for this session",
+        boxed::<ApproveForSession>,
+    )
+    .needs(Needs::Approval),
+    Command::new("deny", "Deny the request", boxed::<DeclineRequest>).needs(Needs::Approval),
+    Command::new(
+        "waiting",
+        "Go to the thread that needs you",
+        boxed::<NextWaiting>,
+    )
+    .needs(Needs::OtherWaiting),
     Command::new("archive", "Archive thread", boxed::<ArchiveThread>).needs(Needs::Thread),
     Command::new("changes", "Show changes", boxed::<ToggleDiff>).needs(Needs::Thread),
     Command::new(

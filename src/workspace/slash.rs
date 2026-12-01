@@ -49,6 +49,8 @@ impl Workspace {
             Needs::Thread => self.current_thread().is_some(),
             Needs::Running => self.current_thread().is_some_and(|t| t.is_working()),
             Needs::NewThread => self.current_thread().is_none(),
+            Needs::Approval => self.waiting_approval().is_some(),
+            Needs::OtherWaiting => self.next_waiting_thread().is_some(),
         }
     }
 
@@ -286,7 +288,7 @@ impl Workspace {
         }
         for (i, item) in items.iter().take(8).enumerate() {
             let keys = if item.arg.is_none() {
-                window.keystroke_text_for(item.command.action().as_ref())
+                keys_for(window, item.command.action().as_ref())
             } else {
                 String::new()
             };

@@ -36,10 +36,14 @@ impl Workspace {
                     self.pair_local(window, cx);
                 }
             }
-            RpcEvent::Shell(item) => self.on_shell_item(item),
+            RpcEvent::Shell(item) => {
+                self.on_shell_item(item);
+                self.sync_ticker(cx);
+            }
             RpcEvent::Thread { thread_id, item } => {
                 if self.selected_thread.as_deref() == Some(thread_id.as_str()) {
                     self.on_thread_item(item);
+                    self.focus_request(window, cx);
                 }
             }
             RpcEvent::CommandFailed { label, error } => {
@@ -109,11 +113,22 @@ impl Workspace {
                 } else {
                     self.threads.remove(&thread.id);
                 }
+                self.mark_seen();
             }
             ShellStreamItem::ThreadRemoved { thread_id } => {
                 self.threads.remove(&thread_id);
             }
             ShellStreamItem::Unknown => {}
+        }
+    }
+
+    /// The open thread's latest run counts as seen: its sidebar icon does not say unread.
+    pub(super) fn mark_seen(&mut self) {
+        if let Some(thread) = self.current_thread()
+            && let Some(run) = thread.latest_run_id.clone()
+        {
+            let id = thread.id.clone();
+            self.seen_runs.insert(id, run);
         }
     }
 
@@ -137,6 +152,13 @@ impl Workspace {
                     .iter()
                     .filter_map(protocol::request_from_item)
                     .collect();
+                self.activities = projection
+                    .turn_items
+                    .iter()
+                    .filter_map(crate::activity::activity_from_item)
+                    .collect();
+                self.activities
+                    .sort_by(|a, b| a.started_at.cmp(&b.started_at));
                 self.messages = projection.messages;
                 self.messages.extend(
                     projection
@@ -158,6 +180,18 @@ impl Workspace {
                     match self.requests.iter_mut().find(|r| r.id == request.id) {
                         Some(existing) => *existing = request,
                         None => self.requests.push(request),
+                    }
+                    self.scroll_to_end();
+                }
+                if let Some(activity) = crate::activity::activity_from_event(&event) {
+                    match self.activities.iter_mut().find(|a| a.id == activity.id) {
+                        Some(existing) => *existing = activity,
+                        None => {
+                            let at = self
+                                .activities
+                                .partition_point(|a| a.started_at <= activity.started_at);
+                            self.activities.insert(at, activity);
+                        }
                     }
                     self.scroll_to_end();
                 }

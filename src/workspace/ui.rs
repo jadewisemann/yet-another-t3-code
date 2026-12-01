@@ -11,7 +11,7 @@ pub(super) fn input_box(input: Entity<TextInput>, p: Palette) -> impl IntoElemen
         .child(input)
 }
 
-pub(super) fn chip(label: &'static str, color: Hsla, p: Palette) -> impl IntoElement {
+pub(super) fn chip(label: impl Into<SharedString>, color: Hsla, p: Palette) -> impl IntoElement {
     div()
         .px_2()
         .py_0p5()
@@ -21,7 +21,7 @@ pub(super) fn chip(label: &'static str, color: Hsla, p: Palette) -> impl IntoEle
         .border_color(color)
         .text_color(color)
         .bg(p.background)
-        .child(label)
+        .child(label.into())
 }
 
 pub(super) fn dynamic_button(id: String, label: String, p: Palette) -> gpui::Stateful<gpui::Div> {
@@ -54,7 +54,7 @@ pub(super) fn button(id: &'static str, label: String, p: Palette) -> gpui::State
 
 /// The main action of a screen: filled, so it stands out from the other buttons.
 pub(super) fn primary_button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: String,
     p: Palette,
 ) -> gpui::Stateful<gpui::Div> {
@@ -69,4 +69,27 @@ pub(super) fn primary_button(
         .text_color(p.background)
         .hover(|s| s.opacity(0.85))
         .child(label)
+}
+
+/// The keys for an action as hints show them, or nothing when it has none. Actions bound
+/// only on the approval card are found there.
+pub(super) fn keys_for(window: &gpui::Window, action: &dyn gpui::Action) -> String {
+    let keys = window.keystroke_text_for(action);
+    if keys != action.name() {
+        return keys;
+    }
+    gpui::KeyContext::parse("RespondCard")
+        .ok()
+        .and_then(|context| {
+            window.highest_precedence_binding_for_action_in_context(action, context)
+        })
+        .map(|binding| {
+            binding
+                .keystrokes()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
 }

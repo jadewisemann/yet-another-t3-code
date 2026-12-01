@@ -491,13 +491,7 @@ impl Workspace {
                     let settled = thread.is_settled();
 
                     let thread_id = thread.id.clone();
-                    let dot: Option<Hsla> = if thread.needs_attention() {
-                        Some(p.danger)
-                    } else if thread.is_working() {
-                        Some(p.working)
-                    } else {
-                        None
-                    };
+                    let state = thread.state(self.seen_runs.get(&thread.id).map(String::as_str));
                     list = list.child(
                         div()
                             .id(SharedString::from(format!("thread-{}", thread.id)))
@@ -511,24 +505,33 @@ impl Workspace {
                             .when(selected, |el| el.bg(p.row_selected))
                             .when(settled, |el| el.text_color(p.muted))
                             .when(!selected, |el| el.hover(|s| s.bg(p.row_hover)))
-                            .child(
-                                div()
-                                    .size(px(6.))
-                                    .rounded_full()
-                                    .when_some(dot, |el, color| el.bg(color)),
-                            )
+                            .child(status_icon(state, p))
                             .child(
                                 div()
                                     .flex_1()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
+                                    .when(state == ThreadState::Unread, |el| {
+                                        el.font_weight(FontWeight::SEMIBOLD)
+                                    })
                                     .child(if thread.title.is_empty() {
                                         "Untitled".to_string()
                                     } else {
                                         thread.title.clone()
                                     }),
                             )
+                            .when(state == ThreadState::NeedsYou && !selected, |el| {
+                                el.child(
+                                    div()
+                                        .px_1p5()
+                                        .rounded_full()
+                                        .text_xs()
+                                        .bg(p.danger)
+                                        .text_color(p.background)
+                                        .child("needs you"),
+                                )
+                            })
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 this.select_thread(Some(thread_id.clone()), window, cx);
                                 if event.click_count() >= 2 {
@@ -540,6 +543,15 @@ impl Workspace {
             }
         }
 
+        let waiting = self
+            .threads
+            .values()
+            .filter(|t| {
+                t.is_listed()
+                    && t.needs_attention()
+                    && self.selected_thread.as_deref() != Some(t.id.as_str())
+            })
+            .count();
         let status = match &self.status {
             Status::Connected if self.shell_synced => "Connected".to_string(),
             Status::Connected | Status::Connecting => "Connecting…".to_string(),
@@ -615,20 +627,54 @@ impl Workspace {
                     .text_color(p.muted)
                     .flex()
                     .justify_between()
-                    .child(status)
-                    .child(
-                        div()
-                            .id("shortcuts")
-                            .cursor_pointer()
-                            .child(format!(
-                                "Shortcuts {}",
-                                window.keystroke_text_for(&ToggleShortcuts)
-                            ))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.toggle_shortcuts(&ToggleShortcuts, window, cx)
-                            })),
-                    ),
+                    .gap_2()
+                    .map(|el| {
+                        if waiting > 0 && self.status == Status::Connected {
+                            el.child(
+                                div()
+                                    .id("next-waiting")
+                                    .cursor_pointer()
+                                    .text_color(p.danger)
+                                    .child(format!(
+                                        "● {waiting} {} you  {}",
+                                        if waiting == 1 { "needs" } else { "need" },
+                                        window.keystroke_text_for(&NextWaiting)
+                                    ))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.next_waiting(&NextWaiting, window, cx)
+                                    })),
+                            )
+                        } else {
+                            el.child(status)
+                        }
+                    })
+                    .when(waiting == 0, |el| {
+                        el.child(
+                            div()
+                                .id("shortcuts")
+                                .cursor_pointer()
+                                .child(format!(
+                                    "Shortcuts {}",
+                                    window.keystroke_text_for(&ToggleShortcuts)
+                                ))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.toggle_shortcuts(&ToggleShortcuts, window, cx)
+                                })),
+                        )
+                    }),
             )
             .into_any_element()
+    }
+}
+
+/// A thread's state in the sidebar: nothing when idle, a ring while it runs, a red dot when
+/// it waits for the user, and an accent dot when a run finished unseen.
+fn status_icon(state: ThreadState, p: Palette) -> gpui::Div {
+    let icon = div().flex_none().size(px(8.)).rounded_full();
+    match state {
+        ThreadState::Idle => icon,
+        ThreadState::Running => icon.border_2().border_color(p.working),
+        ThreadState::NeedsYou => icon.bg(p.danger),
+        ThreadState::Unread => icon.bg(p.accent),
     }
 }
