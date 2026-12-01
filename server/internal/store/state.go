@@ -76,6 +76,8 @@ type ThreadMetadata struct {
 	// Sending a message also marks the thread visited.
 	LastVisitedAt *string `json:"lastVisitedAt,omitempty"`
 	TitleRenamed  *bool   `json:"titleRenamed,omitempty"`
+	// ModelSelection changes the model for the thread's later turns (EXT-9).
+	ModelSelection json.RawMessage `json:"modelSelection,omitempty"`
 	// TitleRegeneration starts a title request; TitleRegenerationDone ends it.
 	TitleRegeneration     *TitleRegeneration `json:"titleRegeneration,omitempty"`
 	TitleRegenerationDone bool               `json:"titleRegenerationDone,omitempty"`
@@ -187,6 +189,9 @@ func (s *State) apply(e Event) error {
 		}
 		if m.TitleRenamed != nil {
 			t.TitleRenamed = m.TitleRenamed
+		}
+		if len(m.ModelSelection) > 0 {
+			t.ModelSelection = m.ModelSelection
 		}
 		if m.TitleRegeneration != nil {
 			t.TitleRegeneration = m.TitleRegeneration

@@ -92,6 +92,8 @@ pub struct Workspace {
     draft_project: Option<String>,
     /// The model new threads start on, once picked; otherwise the latest thread's.
     new_thread_model: Option<serde_json::Value>,
+    /// A model picked for an open thread's next message: (thread id, selection).
+    thread_model: Option<(String, serde_json::Value)>,
     /// New threads start in a git worktree of their own.
     new_thread_worktree: bool,
     messages: Vec<ConversationMessage>,
@@ -225,6 +227,7 @@ impl Workspace {
             selected_thread: None,
             draft_project: None,
             new_thread_model: None,
+            thread_model: None,
             new_thread_worktree: false,
             messages: Vec::new(),
             messages_loaded: false,

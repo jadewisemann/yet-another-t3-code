@@ -326,6 +326,9 @@ type messageCommand struct {
 	// TitleRequestID names the title request; it defaults to the command
 	// id. launchThread names it after its own command.
 	TitleRequestID string `json:"titleRequestId"`
+	// ModelSelection runs this turn, and the ones after it, with another
+	// model of the thread's provider (yatt extension EXT-9).
+	ModelSelection json.RawMessage `json:"modelSelection"`
 }
 
 func latestRun(t *store.Thread) *store.Entity {
@@ -337,6 +340,28 @@ func latestRun(t *store.Thread) *store.Entity {
 }
 
 var activeRunStatuses = map[string]bool{"preparing": true, "queued": true, "starting": true, "running": true, "waiting": true}
+
+// turnModel is the model selection a message runs with: the thread's own, or
+// the one the message names when it keeps the thread's provider instance.
+// changed reports that the thread's selection moves to it.
+func turnModel(t *store.Thread, requested json.RawMessage) (sel json.RawMessage, changed bool, err error) {
+	if len(requested) == 0 || string(requested) == "null" {
+		return t.ModelSelection, false, nil
+	}
+	var probe store.Thread
+	probe.ModelSelection = requested
+	want, _ := providerInstanceID(&probe).(string)
+	have, _ := providerInstanceID(t).(string)
+	if want != have {
+		return nil, false, fmt.Errorf("a thread keeps its provider: %q cannot run a %q model", have, want)
+	}
+	var a, b any
+	_ = json.Unmarshal(requested, &a)
+	_ = json.Unmarshal(t.ModelSelection, &b)
+	same, _ := json.Marshal(a)
+	cur, _ := json.Marshal(b)
+	return requested, string(same) != string(cur), nil
+}
 
 // newRunState prepares a run of thread t from the projection as it stands:
 // the run reuses the thread's codex provider thread, when it has one, and
@@ -472,7 +497,11 @@ func (s *Server) dispatchMessageDeferred(ctx context.Context, payload json.RawMe
 		now := store.Now()
 		ordinal := len(t.Proj.List("runs")) + 1
 		var pt *store.Entity
-		r, pt = s.newRunState(st, t, ordinal, cmd.MessageID, cmd.Text, now, t.ModelSelection)
+		modelSel, changed, err := turnModel(t, cmd.ModelSelection)
+		if err != nil {
+			return nil, dispatchError(tc, err.Error())
+		}
+		r, pt = s.newRunState(st, t, ordinal, cmd.MessageID, cmd.Text, now, modelSel)
 		r.attachments = parseAttachments(cmd.Attachments)
 		if queued && pt == nil {
 			return nil, dispatchError(tc, "the active run has no provider thread to queue behind: "+cmd.ThreadID)
@@ -539,6 +568,9 @@ func (s *Server) dispatchMessageDeferred(ctx context.Context, payload json.RawMe
 		// The thread's first message marks it visited, and a seeded first
 		// message starts a title request (spec/behavior/titles.md).
 		var meta []store.Draft
+		if changed {
+			meta = append(meta, store.Draft{Type: store.ThreadMetadataUpdated, Data: store.ThreadMetadata{ThreadID: t.ID, ModelSelection: modelSel, At: now}})
+		}
 		if !queued && t.LastVisitedAt == nil {
 			visited := now
 			meta = append(meta, store.Draft{Type: store.ThreadMetadataUpdated, Data: store.ThreadMetadata{ThreadID: t.ID, LastVisitedAt: &visited, At: now}})

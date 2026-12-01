@@ -115,7 +115,10 @@ impl Workspace {
         match command.name {
             "model" => protocol::MODEL_CHOICES
                 .iter()
-                .filter(|(instance, _, _)| self.provider_usable(instance))
+                .filter(|(instance, _, _)| {
+                    self.provider_usable(instance)
+                        && self.thread_instance().is_none_or(|keep| keep == *instance)
+                })
                 .map(|(instance, _, label)| {
                     (
                         label.to_string(),
@@ -227,12 +230,13 @@ impl Workspace {
                     .iter()
                     .find(|(instance, model, label)| {
                         self.provider_usable(instance)
+                            && self.thread_instance().is_none_or(|keep| keep == *instance)
                             && (label.to_lowercase().contains(&wanted)
                                 || model.to_lowercase().contains(&wanted))
                     });
                 match found {
                     Some((instance, model, _)) => {
-                        self.set_new_thread_model(protocol::model_selection(instance, model), cx)
+                        self.choose_model(protocol::model_selection(instance, model), cx)
                     }
                     None => {
                         self.notice = Some(format!("No model matches \"{arg}\"."));

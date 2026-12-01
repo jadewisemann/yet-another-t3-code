@@ -738,6 +738,7 @@ pub fn send_message(
     text: &str,
     attachments: &[Value],
     thread_is_working: bool,
+    model: Option<&Value>,
 ) -> Value {
     let command_id = new_id();
     // Same choice as the web composer: a message sent while a run is going waits for it.
@@ -746,7 +747,7 @@ pub fn send_message(
     } else {
         json!({ "type": "start_immediately" })
     };
-    json!({
+    let mut command = json!({
         "type": "message.dispatch",
         "commandId": command_id,
         "createdBy": "user",
@@ -756,7 +757,12 @@ pub fn send_message(
         "text": text,
         "attachments": attachments,
         "dispatchMode": dispatch_mode,
-    })
+    });
+    // yatt-server runs this turn and the later ones on it (EXT-11); T3 Code ignores it.
+    if let Some(model) = model {
+        command["modelSelection"] = model.clone();
+    }
+    command
 }
 
 /// Answers an approval: `accept`, `acceptForSession` or `decline`.
@@ -1066,7 +1072,7 @@ mod tests {
             attachment_kind(Path::new("blob")),
             ("file", "application/octet-stream")
         );
-        let message = send_message("t", "hi", &[json!({"id": "a"})], false);
+        let message = send_message("t", "hi", &[json!({"id": "a"})], false, None);
         assert_eq!(message["attachments"], json!([{"id": "a"}]));
     }
 

@@ -87,21 +87,75 @@ impl Workspace {
         }
     }
 
+    /// The provider instance of the open thread, which its later turns keep.
+    pub(super) fn thread_instance(&self) -> Option<String> {
+        let thread = self.current_thread()?;
+        let selection = thread.model_selection.as_ref()?;
+        Some(protocol::selection_instance(selection).to_string()).filter(|i| !i.is_empty())
+    }
+
+    /// The model the composer's next message runs on: for an open thread, the one picked
+    /// for its next turn or the one it runs on; otherwise the new thread's.
+    pub(super) fn composer_model(&self) -> Option<serde_json::Value> {
+        match self.current_thread() {
+            Some(thread) => self
+                .thread_model
+                .as_ref()
+                .filter(|(id, _)| *id == thread.id)
+                .map(|(_, model)| model.clone())
+                .or_else(|| thread.model_selection.clone()),
+            None => Some(self.new_thread_model()),
+        }
+    }
+
     pub(super) fn cycle_model(&mut self, _: &CycleModel, _: &mut Window, cx: &mut Context<Self>) {
-        let next =
-            protocol::next_usable_model(&self.new_thread_model(), &|i| self.provider_usable(i));
-        self.set_new_thread_model(next, cx);
+        match self.thread_instance() {
+            Some(instance) => {
+                let current = self.composer_model().unwrap_or_default();
+                let next = protocol::next_usable_model(&current, &|i| i == instance);
+                self.choose_model(next, cx);
+            }
+            None if self.current_thread().is_some() => {}
+            None => {
+                let next = protocol::next_usable_model(&self.new_thread_model(), &|i| {
+                    self.provider_usable(i)
+                });
+                self.choose_model(next, cx);
+            }
+        }
+    }
+
+    /// Picks a model from the menu, `/model` or the shortcut: for an open thread it runs
+    /// the next message, and only a model of the thread's provider can (a thread keeps its
+    /// provider); otherwise the new thread starts on it.
+    pub(super) fn choose_model(&mut self, next: serde_json::Value, cx: &mut Context<Self>) {
+        let Some(thread) = self.current_thread() else {
+            self.set_new_thread_model(next, cx);
+            return;
+        };
+        let thread_id = thread.id.clone();
+        let current = thread.model_selection.clone();
+        let label = protocol::model_label(&next);
+        if self.thread_instance().as_deref() != Some(protocol::selection_instance(&next)) {
+            self.notice = Some(format!(
+                "This thread runs on {}. Start a new thread to use {label}.",
+                protocol::provider_label(&self.thread_instance().unwrap_or_default()),
+            ));
+        } else if current.as_ref().is_some_and(|c| same_model(c, &next)) {
+            self.thread_model = None;
+            self.notice = Some(format!("This thread stays on {label}."));
+        } else {
+            self.thread_model = Some((thread_id, next));
+            self.notice = Some(format!("The next message runs on {label}."));
+        }
+        cx.notify();
     }
 
     pub(super) fn set_new_thread_model(&mut self, next: serde_json::Value, cx: &mut Context<Self>) {
-        self.notice = Some(if self.current_thread().is_some() {
-            format!(
-                "New threads start on {}. This thread keeps its model.",
-                protocol::model_label(&next)
-            )
-        } else {
-            format!("This thread starts on {}.", protocol::model_label(&next))
-        });
+        self.notice = Some(format!(
+            "This thread starts on {}.",
+            protocol::model_label(&next)
+        ));
         self.new_thread_model = Some(next);
         cx.notify();
     }
@@ -126,14 +180,24 @@ impl Workspace {
             .iter()
             .filter_map(PendingAttachment::message_value)
             .collect();
+        let pending_model = self.thread_model.take();
         if let Some(thread) = self.current_thread() {
             // Writing to a settled thread brings it back from Settled.
             if thread.is_settled() {
                 rpc.dispatch("Unsettle", protocol::unsettle_thread(&thread.id));
             }
+            let model = pending_model
+                .filter(|(id, _)| *id == thread.id)
+                .map(|(_, model)| model);
             rpc.dispatch(
                 "Send",
-                protocol::send_message(&thread.id, &text, &attachments, thread.is_working()),
+                protocol::send_message(
+                    &thread.id,
+                    &text,
+                    &attachments,
+                    thread.is_working(),
+                    model.as_ref(),
+                ),
             );
         } else if let Some(project_id) = self.current_project_id() {
             if !self.any_provider_usable() {
@@ -321,11 +385,14 @@ impl Workspace {
     /// The models a new thread can start on, by provider; a missing provider's models are
     /// shown but cannot be picked.
     pub(super) fn render_model_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.new_thread_model();
+        let current = self.composer_model().unwrap_or_default();
+        // An open thread keeps its provider: the others' models start a new thread instead.
+        let keep = self.thread_instance();
         let mut menu = div().flex().flex_col().gap_1().text_sm();
         let mut last_instance = "";
         for (instance, model, label) in protocol::MODEL_CHOICES {
-            let usable = self.provider_usable(instance);
+            let other_provider = keep.as_deref().is_some_and(|k| k != *instance);
+            let usable = self.provider_usable(instance) && !other_provider;
             if *instance != last_instance {
                 last_instance = instance;
                 let status = self
@@ -333,6 +400,7 @@ impl Workspace {
                     .as_ref()
                     .and_then(|list| list.iter().find(|pr| pr.instance_id == *instance));
                 let note = match status {
+                    _ if other_provider => "new threads only".to_string(),
                     Some(pr) if pr.installed => pr.version.clone().unwrap_or_default(),
                     Some(pr) => format!("`{}` not found", pr.command),
                     None => String::new(),
@@ -363,7 +431,7 @@ impl Workspace {
                             .hover(move |s| s.bg(p.row_hover))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.composer_menu = None;
-                                this.set_new_thread_model(selection.clone(), cx);
+                                this.choose_model(selection.clone(), cx);
                             }))
                     })
                     .when(!usable, |el| el.text_color(p.muted))
@@ -507,21 +575,26 @@ impl Workspace {
         let mut tools = div().flex().flex_wrap().items_center().gap_1p5();
         match thread {
             Some(thread) => {
-                let model = thread
-                    .model_selection
+                let pending = self
+                    .thread_model
                     .as_ref()
-                    .map(protocol::model_label)
-                    .unwrap_or_else(|| "Default model".into());
+                    .is_some_and(|(id, _)| *id == thread.id);
+                let model = match self.composer_model() {
+                    Some(model) if pending => {
+                        format!("{} · next message", protocol::model_label(&model))
+                    }
+                    Some(model) => protocol::model_label(&model),
+                    None => "Default model".into(),
+                };
+                let model_menu = self.thread_instance().map(|_| ComposerMenu::Model);
                 let place = match (&thread.worktree_path, &thread.branch) {
                     (Some(_), Some(branch)) => format!("Worktree {branch}"),
                     (Some(_), None) => "Worktree".to_string(),
                     _ => "Project folder".to_string(),
                 };
-                tools = tools.child(chip("chip-model", model, None)).child(chip(
-                    "chip-folder",
-                    place,
-                    None,
-                ));
+                tools = tools
+                    .child(chip("chip-model", model, model_menu))
+                    .child(chip("chip-folder", place, None));
             }
             None => {
                 tools = tools
@@ -627,7 +700,7 @@ impl Workspace {
         let menu: Option<AnyElement> = match (&slash, open, thread) {
             (Some(items), _, _) => Some(self.render_slash_menu(items, p, window)),
             (None, Some(ComposerMenu::Project), None) => Some(self.render_project_menu(p, cx)),
-            (None, Some(ComposerMenu::Model), None) => Some(self.render_model_menu(p, cx)),
+            (None, Some(ComposerMenu::Model), _) => Some(self.render_model_menu(p, cx)),
             (None, Some(ComposerMenu::Folder), None) => Some(self.render_folder_menu(p, cx)),
             _ => None,
         };
@@ -681,4 +754,10 @@ pub(super) enum ComposerMenu {
     Project,
     Model,
     Folder,
+}
+
+/// Whether two selections name the same model of the same provider instance.
+fn same_model(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    protocol::selection_instance(a) == protocol::selection_instance(b)
+        && a.get("model") == b.get("model")
 }

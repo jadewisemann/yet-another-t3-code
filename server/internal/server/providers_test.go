@@ -142,3 +142,48 @@ func TestProbeProviderSignedOut(t *testing.T) {
 		t.Fatalf("signed-out codex: %+v", st)
 	}
 }
+
+// A message can move its thread to another model of the same provider
+// (EXT-11), and is refused a model of another provider.
+func TestMessageChangesModel(t *testing.T) {
+	t.Setenv("YATT_CODEX_BIN", filepath.Join(t.TempDir(), "codex"))
+	s, err := New(Config{BaseDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	call := func(cmd map[string]any) error {
+		raw, _ := json.Marshal(cmd)
+		f := s.dispatchCommand
+		if cmd["type"] == "project.create" {
+			f = s.mutateProject
+		}
+		_, err := f(ctx, raw)
+		return err
+	}
+	must := func(cmd map[string]any) {
+		t.Helper()
+		if err := call(cmd); err != nil {
+			t.Fatalf("%v: %v", cmd["type"], err)
+		}
+	}
+	must(map[string]any{"type": "project.create", "commandId": "c0", "projectId": "p1", "title": "w", "workspaceRoot": t.TempDir()})
+	must(map[string]any{"type": "thread.create", "commandId": "c1", "threadId": "t1", "projectId": "p1",
+		"title": "x", "modelSelection": map[string]any{"instanceId": "codex", "model": "a"},
+		"runtimeMode": "full-access", "interactionMode": "default", "branch": nil, "worktreePath": nil})
+	if err := call(map[string]any{"type": "message.dispatch", "commandId": "c2", "threadId": "t1", "messageId": "m1", "text": "hi",
+		"modelSelection": map[string]any{"instanceId": claudeDriver, "model": "opus"}}); err == nil {
+		t.Fatal("another provider's model was accepted")
+	}
+	must(map[string]any{"type": "message.dispatch", "commandId": "c3", "threadId": "t1", "messageId": "m2", "text": "hi",
+		"modelSelection": map[string]any{"instanceId": "codex", "model": "b"}})
+	var model string
+	s.store.Read(func(st *store.State, _ int64) {
+		var sel struct{ Model string }
+		_ = json.Unmarshal(st.Threads["t1"].ModelSelection, &sel)
+		model = sel.Model
+	})
+	if model != "b" {
+		t.Fatalf("thread model = %q", model)
+	}
+}

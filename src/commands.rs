@@ -72,9 +72,7 @@ fn boxed<A: Action + Default>() -> Box<dyn Action> {
 /// All commands, in the order lists show them: the ones used while writing first.
 pub static COMMANDS: &[Command] = &[
     Command::new("new", "New thread", boxed::<NewThread>),
-    Command::new("model", "Model for the new thread", boxed::<CycleModel>)
-        .args("<model>")
-        .needs(Needs::NewThread),
+    Command::new("model", "Model for the next message", boxed::<CycleModel>).args("<model>"),
     Command::new(
         "worktree",
         "New thread in a worktree / the project folder",
