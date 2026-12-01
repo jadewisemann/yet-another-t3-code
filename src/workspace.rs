@@ -188,6 +188,11 @@ pub struct Workspace {
     choosing_section: bool,
     sidebar_state: SidebarState,
     pull_requests: PullRequests,
+    /// The agent CLIs on the server's machine; `None` until the server says, or when it
+    /// cannot (T3 Code itself).
+    providers: Option<Vec<protocol::ProviderStatus>>,
+    providers_loading: bool,
+    model_menu_open: bool,
     pair_input: Entity<TextInput>,
     /// The current server is on this machine, so a rejected token can be replaced silently.
     server_is_local: bool,
@@ -280,6 +285,9 @@ impl Workspace {
             choosing_section: false,
             sidebar_state: SidebarState::load(),
             pull_requests: PullRequests::default(),
+            providers: None,
+            providers_loading: false,
+            model_menu_open: false,
             pair_input,
             server_is_local: false,
             repaired_once: false,
@@ -327,7 +335,10 @@ impl Workspace {
                     self.status = Status::Connecting;
                 }
             }
-            RpcEvent::Connected => self.status = Status::Connected,
+            RpcEvent::Connected => {
+                self.status = Status::Connected;
+                self.refresh_providers();
+            }
             RpcEvent::Disconnected(reason) => {
                 self.status = Status::Disconnected(reason);
                 self.shell_synced = false;
@@ -446,6 +457,12 @@ impl Workspace {
                     .filter_map(protocol::request_from_item)
                     .collect();
                 self.messages = projection.messages;
+                self.messages.extend(
+                    projection
+                        .turn_items
+                        .iter()
+                        .filter_map(protocol::error_message_from_item),
+                );
                 self.messages
                     .sort_by(|a, b| a.created_at.cmp(&b.created_at));
                 self.messages_loaded = true;
@@ -463,7 +480,9 @@ impl Workspace {
                     }
                     self.scroll_to_end();
                 }
-                if let Some(message) = protocol::message_from_event(&event) {
+                if let Some(message) = protocol::message_from_event(&event)
+                    .or_else(|| protocol::error_message_from_event(&event))
+                {
                     match self.messages.iter_mut().find(|m| m.id == message.id) {
                         Some(existing) => *existing = message,
                         None => {
@@ -586,9 +605,53 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Asks the server which agent CLIs it can run.
+    fn refresh_providers(&mut self) {
+        let Some(rpc) = &self.rpc else { return };
+        self.providers_loading = true;
+        rpc.query(
+            "providers",
+            protocol::method::GET_PROVIDERS,
+            serde_json::json!({}),
+        );
+    }
+
+    fn on_providers(&mut self, result: Result<serde_json::Value, String>) {
+        self.providers_loading = false;
+        // A server without the method (T3 Code itself) says nothing about its providers.
+        self.providers = result.ok().map(|value| protocol::providers_from(&value));
+        // A model picked for a provider that turned out to be missing gives way.
+        if let Some(model) = &self.new_thread_model {
+            if !self.provider_usable(protocol::selection_instance(model)) {
+                self.new_thread_model = None;
+            }
+        }
+    }
+
+    /// Whether threads can run on a provider instance. Unknown means yes.
+    fn provider_usable(&self, instance: &str) -> bool {
+        match &self.providers {
+            None => true,
+            Some(list) => list
+                .iter()
+                .find(|p| p.instance_id == instance)
+                .is_none_or(|p| p.installed),
+        }
+    }
+
+    fn any_provider_usable(&self) -> bool {
+        match &self.providers {
+            None => true,
+            Some(list) => list.is_empty() || list.iter().any(|p| p.installed),
+        }
+    }
+
     fn on_query_result(&mut self, key: String, result: Result<serde_json::Value, String>) {
         if key.starts_with("prs:") {
             return self.on_pull_requests(&key, result);
+        }
+        if key == "providers" {
+            return self.on_providers(result);
         }
         let Some(diff) = &mut self.diff else { return };
         if diff.request_key.as_deref() != Some(key.as_str()) {
@@ -1049,6 +1112,11 @@ impl Workspace {
         let mut defaults = rpc::launch_defaults_from(recent, project);
         if let Some(model) = &self.new_thread_model {
             defaults.model_selection = model.clone();
+        } else if let Some(model) =
+            protocol::usable_model(&defaults.model_selection, &|i| self.provider_usable(i))
+        {
+            // The last model's provider is missing here: start on one that runs.
+            defaults.model_selection = model;
         }
         defaults.new_worktree = self.new_thread_worktree;
         defaults
@@ -1070,13 +1138,19 @@ impl Workspace {
             Some(project_id) => self.launch_defaults(&project_id).model_selection,
             None => self.new_thread_model.clone().unwrap_or_else(|| {
                 let (instance, model) = protocol::DEFAULT_MODEL_SELECTION;
-                protocol::model_selection(instance, model)
+                let default = protocol::model_selection(instance, model);
+                protocol::usable_model(&default, &|i| self.provider_usable(i)).unwrap_or(default)
             }),
         }
     }
 
     fn cycle_model(&mut self, _: &CycleModel, _: &mut Window, cx: &mut Context<Self>) {
-        let next = protocol::next_model(&self.new_thread_model());
+        let next =
+            protocol::next_usable_model(&self.new_thread_model(), &|i| self.provider_usable(i));
+        self.set_new_thread_model(next, cx);
+    }
+
+    fn set_new_thread_model(&mut self, next: serde_json::Value, cx: &mut Context<Self>) {
         self.notice = Some(if self.current_thread().is_some() {
             format!(
                 "New threads start on {}. This thread keeps its model.",
@@ -1171,6 +1245,14 @@ impl Workspace {
                 protocol::send_message(&thread.id, &text, &attachments, thread.is_working()),
             );
         } else if let Some(project_id) = self.current_project_id() {
+            if !self.any_provider_usable() {
+                self.notice = Some(
+                    "No agent CLI found on this computer. Install Codex CLI or Claude Code, sign in, then press Check again."
+                        .into(),
+                );
+                cx.notify();
+                return;
+            }
             let defaults = self.launch_defaults(&project_id);
             rpc.launch_thread(protocol::launch_thread(
                 &project_id,
@@ -2153,7 +2235,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_messages(&self, p: Palette, cx: &App) -> AnyElement {
+    fn render_messages(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let message_font = cx.global::<Theme>().message_font.clone();
         let mut column = div()
             .id("messages")
@@ -2178,8 +2260,13 @@ impl Workspace {
                 .child(
                     div()
                         .text_color(p.muted)
-                        .child("Your first message starts a new thread in this project."),
+                        .child(if self.current_project_id().is_some() {
+                            "Your first message starts a new thread in this project."
+                        } else {
+                            "Add a project folder to start."
+                        }),
                 )
+                .child(self.render_setup(p, cx))
                 .into_any_element();
         }
         if !self.messages_loaded {
@@ -2234,6 +2321,18 @@ impl Workspace {
                         .max_w(px(760.))
                         .line_height(gpui::relative(1.6))
                         .when_some(message_font.clone(), |el, font| el.font_family(font))
+                        .child(body),
+                ),
+                "error" => div().child(
+                    div()
+                        .max_w(px(760.))
+                        .px_4()
+                        .py_2p5()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(p.danger)
+                        .text_sm()
+                        .text_color(p.danger)
                         .child(body),
                 ),
                 _ => div().text_sm().text_color(p.muted).child(body),
@@ -2344,6 +2443,175 @@ impl Workspace {
         any.then(|| div().px_8().pt_2().child(cards).into_any_element())
     }
 
+    /// What a first run needs: the server, an agent CLI, and a project. Shown on the empty
+    /// screen so a missing piece says what to do about it.
+    fn render_setup(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let row = |ok: Option<bool>, title: String, detail: Option<String>| {
+            let (mark, color) = match ok {
+                Some(true) => ("✓", p.text),
+                Some(false) => ("✕", p.danger),
+                None => ("…", p.muted),
+            };
+            div()
+                .flex()
+                .gap_2()
+                .child(div().w(px(16.)).text_color(color).child(mark))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(div().child(title))
+                        .when_some(detail, |el, d| {
+                            el.child(div().text_xs().text_color(p.muted).child(d))
+                        }),
+                )
+        };
+        let mut card = div()
+            .mt_6()
+            .w(px(520.))
+            .px_4()
+            .py_3()
+            .rounded_xl()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.surface)
+            .text_sm()
+            .flex()
+            .flex_col()
+            .gap_2();
+        let server = self.server_url.clone().unwrap_or_default();
+        card = card.child(row(
+            Some(true),
+            if self.server_is_local {
+                "Server running on this computer".into()
+            } else {
+                "Connected to a server".into()
+            },
+            (!server.is_empty()).then_some(server),
+        ));
+        match &self.providers {
+            None if self.providers_loading => {
+                card = card.child(row(
+                    None,
+                    "Looking for Codex CLI and Claude Code…".into(),
+                    None,
+                ));
+            }
+            None => {}
+            Some(list) => {
+                for provider in list {
+                    let title = if provider.installed {
+                        format!(
+                            "{} {}",
+                            provider.label,
+                            provider.version.clone().unwrap_or_default()
+                        )
+                    } else {
+                        format!("{} not found", provider.label)
+                    };
+                    let detail = if provider.installed {
+                        None
+                    } else {
+                        let mut d = provider.message.clone().unwrap_or_default();
+                        if let Some(url) = &provider.install_url {
+                            d = format!("{d} Install: {url}");
+                        }
+                        Some(d)
+                    };
+                    card = card.child(row(Some(provider.installed), title, detail));
+                }
+            }
+        }
+        let has_project = self.projects.iter().any(|p| p.archived_at.is_none());
+        card = card.child(row(
+            Some(has_project),
+            if has_project {
+                "Project added".into()
+            } else {
+                "Add a project folder".into()
+            },
+            (!has_project).then(|| "Add in the sidebar, or Cmd-Shift-O.".into()),
+        ));
+        card = card.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    button("setup-recheck", "Check again".into(), p)
+                        .text_xs()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.refresh_providers();
+                            cx.notify();
+                        })),
+                )
+                .when(!has_project, |el| {
+                    el.child(
+                        button("setup-add-project", "Add project".into(), p)
+                            .text_xs()
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.add_project(&AddProject, window, cx)
+                            })),
+                    )
+                }),
+        );
+        card.into_any_element()
+    }
+
+    /// The models a new thread can start on, by provider; a missing provider's models are
+    /// shown but cannot be picked.
+    fn render_model_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.new_thread_model();
+        let mut menu = div().flex().flex_col().gap_1().text_sm();
+        let mut last_instance = "";
+        for (instance, model, label) in protocol::MODEL_CHOICES {
+            let usable = self.provider_usable(instance);
+            if *instance != last_instance {
+                last_instance = instance;
+                let status = self
+                    .providers
+                    .as_ref()
+                    .and_then(|list| list.iter().find(|pr| pr.instance_id == *instance));
+                let note = match status {
+                    Some(pr) if pr.installed => pr.version.clone().unwrap_or_default(),
+                    Some(pr) => format!("`{}` not found", pr.command),
+                    None => String::new(),
+                };
+                menu = menu.child(
+                    div()
+                        .mt_1()
+                        .flex()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(protocol::provider_label(instance))
+                        .child(note),
+                );
+            }
+            let selected = protocol::selection_instance(&current) == *instance
+                && current.get("model").and_then(|m| m.as_str()) == Some(*model);
+            let selection = protocol::model_selection(instance, model);
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("model-{instance}-{model}")))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .when(selected, |el| el.bg(p.row_selected))
+                    .when(usable, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(p.row_hover))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.model_menu_open = false;
+                                this.set_new_thread_model(selection.clone(), cx);
+                            }))
+                    })
+                    .when(!usable, |el| el.text_color(p.muted))
+                    .child(format!("{}{label}", if selected { "✓ " } else { "" })),
+            );
+        }
+        menu.into_any_element()
+    }
+
     fn render_composer(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let hint = format!(
             "Enter to send · {} new thread · {} rename · {} shortcuts",
@@ -2390,11 +2658,19 @@ impl Workspace {
                     .flex()
                     .gap_2()
                     .child(
-                        dynamic_button("model-picker".into(), label, p)
-                            .text_xs()
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.cycle_model(&CycleModel, window, cx)
-                            })),
+                        dynamic_button(
+                            "model-picker".into(),
+                            format!("{label} {}", if self.model_menu_open { "▴" } else { "▾" }),
+                            p,
+                        )
+                        .text_xs()
+                        .when(self.model_menu_open, |el| el.bg(p.row_selected))
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.model_menu_open = !this.model_menu_open;
+                                cx.notify();
+                            },
+                        )),
                     )
                     .child(
                         dynamic_button("worktree-picker".into(), place, p)
@@ -2475,6 +2751,10 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .when(
+                        self.model_menu_open && self.current_thread().is_none(),
+                        |el| el.child(self.render_model_menu(p, cx)),
+                    )
                     .when(!self.attachments.is_empty(), |el| el.child(chips))
                     .child(self.composer.clone())
                     .child(div().flex().child(attach)),

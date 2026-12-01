@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -96,13 +97,13 @@ func (rn *runner) ensureClaude(ctx context.Context, r *runState, mode string) (*
 	}
 	p, err := claude.Start(rn.claudeBinary(), args, r.cwd, claudeEnvironment(), os.Stderr)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(missingBinaryHint("Claude Code", rn.claudeBinary(), err))
 	}
 	initCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if _, err := p.Control(initCtx, map[string]any{"subtype": "initialize"}); err != nil {
 		p.Close()
-		return nil, fmt.Errorf("claude did not start: %w", err)
+		return nil, fmt.Errorf("Claude Code did not start (%w). Run `claude` in a terminal to check that it works and that you are signed in", err)
 	}
 	rn.mu.Lock()
 	rn.claudes[r.ids.thread] = &claudeSession{p: p, model: r.model, mode: mode}
@@ -564,6 +565,8 @@ func (ct *claudeTurn) message(ctx context.Context, m claude.Message, stopped boo
 		var res struct {
 			Subtype string       `json:"subtype"`
 			IsError bool         `json:"is_error"`
+			Result  string       `json:"result"`
+			Errors  []string     `json:"errors"`
 			UUID    string       `json:"uuid"`
 			Usage   *claudeUsage `json:"usage"`
 		}
@@ -574,6 +577,14 @@ func (ct *claudeTurn) message(ctx context.Context, m claude.Message, stopped boo
 			status = "interrupted"
 		case res.IsError || (res.Subtype != "" && res.Subtype != "success"):
 			status = "failed"
+			switch {
+			case strings.TrimSpace(res.Result) != "":
+				r.failure = strings.TrimSpace(res.Result)
+			case len(res.Errors) > 0:
+				r.failure = strings.Join(res.Errors, "; ")
+			case res.Subtype != "":
+				r.failure = "Claude Code ended the turn: " + res.Subtype
+			}
 		}
 		if status != "interrupted" {
 			if res.UUID != "" {

@@ -31,6 +31,7 @@ func (s *Server) registerHandlers() map[string]Handler {
 		"attachments.delete":              {Unary: s.deleteAttachment},
 		"orchestration.getFullThreadDiff": {Unary: s.getFullThreadDiff},
 		"yatt.getThreadPullRequests":      {Unary: s.getThreadPullRequests},
+		"yatt.getProviders":               {Unary: s.getProviders},
 		"terminal.open":                   {Unary: s.terminalOpen},
 		"terminal.write":                  {Unary: s.terminalWrite},
 		"terminal.resize":                 {Unary: s.terminalResize},
