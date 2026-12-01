@@ -1,0 +1,424 @@
+//! The main window: sidebar of projects and threads, the open conversation, and the composer.
+//!
+//! `Workspace` holds the window's state; each screen and panel of the design
+//! (docs/design.md) lives in a module of its own that adds the methods it needs:
+//!
+//! - `onboarding`: connecting to a server and the first-run checklist (S1)
+//! - `sidebar`, `header`, `timeline`, `composer`: the thread screen (S2)
+//! - `respond`: answering approvals and questions (S3)
+//! - `review`: the changes panel and pull requests (S5)
+//! - `terminal_dock`: the thread's terminal (S6)
+//! - `shortcuts`: the shortcut list (S8)
+//! - `store`: applying what the server streams to the state
+//! - `ui`: small shared elements
+//!
+//! Commands themselves are listed in `crate::commands`.
+
+mod composer;
+mod header;
+mod onboarding;
+mod respond;
+mod review;
+mod shortcuts;
+mod sidebar;
+mod store;
+mod terminal_dock;
+mod timeline;
+mod ui;
+
+use self::composer::PendingAttachment;
+use self::review::{DiffState, DiffView, PullRequests};
+use self::sidebar::SidebarState;
+use self::ui::*;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    PathPromptOptions, ScrollHandle, SharedString, Subscription, Task, UniformListScrollHandle,
+    Window, div, prelude::*, px, uniform_list,
+};
+
+use crate::config::{self, Connection};
+
+use crate::keymap::*;
+
+use crate::local;
+
+use crate::protocol::{
+    self, ConversationMessage, DiffLineKind, ProjectShell, PullRequest, RequestItem, SectionKey,
+    ShellStreamItem, ThreadShell, ThreadStreamItem, TurnLedger,
+};
+
+use crate::rpc::{self, RpcEvent, RpcHandle};
+
+use crate::terminal::TerminalPanel;
+
+use crate::text_input::{InputEvent, TextInput};
+
+use crate::theme::{self, Palette, Theme};
+
+#[derive(Clone, Debug, PartialEq)]
+enum Status {
+    NeedsPairing(Option<String>),
+    Pairing,
+    /// Looking for T3 Code on this machine and pairing with it.
+    PairingLocal,
+    Connecting,
+    Connected,
+    Disconnected(String),
+}
+
+pub struct Workspace {
+    focus_handle: FocusHandle,
+    status: Status,
+    rpc: Option<RpcHandle>,
+    projects: Vec<ProjectShell>,
+    threads: HashMap<String, ThreadShell>,
+    shell_synced: bool,
+    selected_thread: Option<String>,
+    /// Set while composing the first message of a new thread in this project.
+    draft_project: Option<String>,
+    /// The model new threads start on, once picked; otherwise the latest thread's.
+    new_thread_model: Option<serde_json::Value>,
+    /// New threads start in a git worktree of their own.
+    new_thread_worktree: bool,
+    messages: Vec<ConversationMessage>,
+    messages_loaded: bool,
+    /// Approvals and questions in the open thread, by turn item id.
+    requests: Vec<RequestItem>,
+    /// Runs and checkpoints of the open thread, to know its latest turn.
+    turns: TurnLedger,
+    /// Set while the diff panel is open.
+    diff: Option<DiffView>,
+    terminal: Option<Entity<TerminalPanel>>,
+    terminal_visible: bool,
+    /// Files picked for the next message.
+    attachments: Vec<PendingAttachment>,
+    /// The server's origin, for uploads.
+    server_url: Option<String>,
+    next_query: u64,
+    /// Options picked so far for questions, by request id then question id.
+    picked_answers: HashMap<String, BTreeMap<String, String>>,
+    composer: Entity<TextInput>,
+    rename_input: Entity<TextInput>,
+    renaming: bool,
+    /// Set while choosing the open thread's section in the header.
+    section_input: Entity<TextInput>,
+    choosing_section: bool,
+    sidebar_state: SidebarState,
+    pull_requests: PullRequests,
+    /// The agent CLIs on the server's machine; `None` until the server says, or when it
+    /// cannot (T3 Code itself).
+    providers: Option<Vec<protocol::ProviderStatus>>,
+    providers_loading: bool,
+    model_menu_open: bool,
+    pair_input: Entity<TextInput>,
+    /// The current server is on this machine, so a rejected token can be replaced silently.
+    server_is_local: bool,
+    /// Pairing again after a rejected token happens once per launch, so a server that keeps
+    /// refusing (an incompatible protocol, say) does not loop.
+    repaired_once: bool,
+    sidebar_visible: bool,
+    shortcuts_visible: bool,
+    notice: Option<String>,
+    scroll: ScrollHandle,
+    _rpc_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(config_notice: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let composer = cx.new(|cx| TextInput::new("Message the agent…", cx));
+        let rename_input = cx.new(|cx| TextInput::new("Thread name", cx));
+        let section_input =
+            cx.new(|cx| TextInput::new("Section name (empty: no section, Tab: complete)", cx));
+        let pair_input = cx.new(|cx| TextInput::new("http://127.0.0.1:3773/pair#token=…", cx));
+
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if let InputEvent::Submit = event {
+                        this.send_composer(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &rename_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Submit => this.commit_rename(window, cx),
+                    InputEvent::Cancel => this.cancel_rename(window, cx),
+                    InputEvent::Complete | InputEvent::Changed => {}
+                },
+            ),
+            cx.subscribe_in(
+                &section_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Submit => this.commit_section(window, cx),
+                    InputEvent::Cancel => this.cancel_section(window, cx),
+                    InputEvent::Complete => this.complete_section(cx),
+                    InputEvent::Changed => cx.notify(),
+                },
+            ),
+            cx.subscribe_in(
+                &pair_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if let InputEvent::Submit = event {
+                        this.pair(window, cx);
+                    }
+                },
+            ),
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+        ];
+
+        let mut this = Self {
+            focus_handle: cx.focus_handle(),
+            status: Status::NeedsPairing(None),
+            rpc: None,
+            projects: Vec::new(),
+            threads: HashMap::new(),
+            shell_synced: false,
+            selected_thread: None,
+            draft_project: None,
+            new_thread_model: None,
+            new_thread_worktree: false,
+            messages: Vec::new(),
+            messages_loaded: false,
+            requests: Vec::new(),
+            turns: TurnLedger::default(),
+            diff: None,
+            terminal: None,
+            terminal_visible: false,
+            attachments: Vec::new(),
+            server_url: None,
+            next_query: 0,
+            picked_answers: HashMap::new(),
+            composer,
+            rename_input,
+            renaming: false,
+            section_input,
+            choosing_section: false,
+            sidebar_state: SidebarState::load(),
+            pull_requests: PullRequests::default(),
+            providers: None,
+            providers_loading: false,
+            model_menu_open: false,
+            pair_input,
+            server_is_local: false,
+            repaired_once: false,
+            sidebar_visible: true,
+            shortcuts_visible: false,
+            notice: config_notice,
+            scroll: ScrollHandle::new(),
+            _rpc_task: None,
+            _subscriptions: subscriptions,
+        };
+        match config::load_connection() {
+            Some(connection) => this.start_server_and_connect(connection, window, cx),
+            None => {
+                window.focus(&this.pair_input.focus_handle(cx));
+                this.pair_local(window, cx);
+            }
+        }
+        this
+    }
+
+    fn connect(&mut self, connection: Connection, window: &mut Window, cx: &mut Context<Self>) {
+        let (tx, rx) = async_channel::unbounded();
+        self.server_is_local = local::is_local(&connection);
+        self.server_url = Some(connection.server_url.trim_end_matches('/').to_string());
+        self.rpc = Some(rpc::start(connection, tx));
+        self.status = Status::Connecting;
+        self._rpc_task = Some(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                let alive = this
+                    .update_in(cx, |this, window, cx| this.on_rpc_event(event, window, cx))
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        }));
+        window.focus(&self.composer.focus_handle(cx));
+        cx.notify();
+    }
+
+    fn current_thread(&self) -> Option<&ThreadShell> {
+        self.selected_thread
+            .as_ref()
+            .and_then(|id| self.threads.get(id))
+    }
+
+    fn current_project_id(&self) -> Option<String> {
+        self.draft_project
+            .clone()
+            .or_else(|| self.current_thread().map(|t| t.project_id.clone()))
+            .or_else(|| {
+                self.projects
+                    .iter()
+                    .find(|p| p.archived_at.is_none())
+                    .map(|p| p.id.clone())
+            })
+    }
+
+    fn select_thread(
+        &mut self,
+        thread_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.renaming {
+            self.renaming = false;
+        }
+        self.choosing_section = false;
+        if thread_id.is_some() {
+            self.draft_project = None;
+        }
+        if self.selected_thread != thread_id {
+            self.selected_thread = thread_id.clone();
+            self.messages.clear();
+            self.messages_loaded = false;
+            self.turns = TurnLedger::default();
+            self.refresh_diff();
+            self.refresh_pull_requests();
+            if let Some(rpc) = &self.rpc {
+                rpc.subscribe_thread(thread_id.clone());
+            }
+            self.sync_terminal(cx);
+        }
+        if let Some(thread_id) = &thread_id
+            && let Some(rpc) = &self.rpc
+        {
+            rpc.dispatch("Mark visited", protocol::visit_thread(thread_id));
+        }
+        window.focus(&self.composer.focus_handle(cx));
+        cx.notify();
+    }
+
+    // Actions
+
+    fn new_thread(&mut self, _: &NewThread, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.current_project_id();
+        self.select_thread(None, window, cx);
+        self.draft_project = project;
+        cx.notify();
+    }
+
+    fn reload_config(&mut self, _: &ReloadConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let keymap_error = crate::keymap::load(cx);
+        let theme = Theme::load();
+        let theme_error = theme.load_error.clone();
+        cx.set_global(theme);
+        self.notice = Some(
+            [keymap_error, theme_error]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
+        .filter(|n| !n.is_empty())
+        .or(Some("Reloaded keymap.json and theme.json".into()));
+        window.refresh();
+        cx.notify();
+    }
+
+    fn open_config_folder(&mut self, _: &OpenConfigFolder, _: &mut Window, cx: &mut Context<Self>) {
+        let dir = config::config_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        cx.reveal_path(&dir);
+    }
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette(window, cx);
+        let theme = cx.global::<Theme>();
+        let ui_font = theme.ui_font.clone();
+        let font_size = theme.font_size;
+
+        let root = div()
+            .key_context("Workspace")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::new_thread))
+            .on_action(cx.listener(Self::add_project))
+            .on_action(cx.listener(Self::cycle_model))
+            .on_action(cx.listener(Self::toggle_worktree))
+            .on_action(cx.listener(Self::attach_files))
+            .on_action(cx.listener(Self::rename_thread))
+            .on_action(cx.listener(Self::next_thread))
+            .on_action(cx.listener(Self::previous_thread))
+            .on_action(cx.listener(Self::focus_composer))
+            .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_diff))
+            .on_action(cx.listener(Self::toggle_diff_scope))
+            .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::clear_terminal))
+            .on_action(cx.listener(Self::toggle_shortcuts))
+            .on_action(cx.listener(Self::stop_thread))
+            .on_action(cx.listener(Self::archive_thread))
+            .on_action(cx.listener(Self::toggle_settled))
+            .on_action(cx.listener(Self::move_to_section))
+            .on_action(cx.listener(Self::toggle_section))
+            .on_action(cx.listener(Self::toggle_settled_section))
+            .on_action(cx.listener(Self::open_pull_request))
+            .on_action(cx.listener(Self::reload_config))
+            .on_action(cx.listener(Self::open_config_folder))
+            .on_action(cx.listener(Self::disconnect))
+            .size_full()
+            .relative()
+            .bg(p.background)
+            .text_color(p.text)
+            .text_size(px(font_size))
+            .when_some(ui_font, |el, font| el.font_family(font));
+
+        let pairing_message = match &self.status {
+            Status::NeedsPairing(message) => Some(message.clone()),
+            Status::Pairing | Status::PairingLocal => Some(None),
+            _ => None,
+        };
+        if let Some(message) = pairing_message {
+            return root.child(self.render_pairing(message.as_deref(), p, cx));
+        }
+
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(self.render_header(p, window, cx))
+            .child(self.render_messages(p, cx))
+            .children(self.render_requests(p, cx))
+            .child(self.render_composer(p, window, cx))
+            .children(self.render_terminal(p, window, cx));
+
+        root.child(
+            div()
+                .size_full()
+                .flex()
+                .when(self.sidebar_visible, |el| {
+                    el.child(self.render_sidebar(p, window, cx))
+                })
+                .child(main)
+                .when_some(self.diff.as_ref(), |el, diff| {
+                    el.child(self.render_diff(diff, p, window, cx))
+                }),
+        )
+        .when(self.shortcuts_visible, |el| {
+            el.child(self.render_shortcuts(p, window))
+        })
+    }
+}

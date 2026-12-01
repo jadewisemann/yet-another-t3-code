@@ -78,42 +78,6 @@ actions!(
     ]
 );
 
-/// Actions shown in the shortcut list, in order.
-pub fn listed_actions() -> Vec<(&'static str, Box<dyn Action>)> {
-    vec![
-        ("New thread", Box::new(NewThread)),
-        ("Add project", Box::new(AddProject)),
-        ("Rename thread", Box::new(RenameThread)),
-        ("Switch model for new threads", Box::new(CycleModel)),
-        (
-            "New thread in a worktree / the project folder",
-            Box::new(ToggleWorktree),
-        ),
-        ("Next thread", Box::new(NextThread)),
-        ("Previous thread", Box::new(PreviousThread)),
-        ("Focus message box", Box::new(FocusComposer)),
-        ("Attach files", Box::new(AttachFiles)),
-        ("Toggle sidebar", Box::new(ToggleSidebar)),
-        ("Show changes", Box::new(ToggleDiff)),
-        ("Changes: this turn / all turns", Box::new(ToggleDiffScope)),
-        ("Show terminal", Box::new(ToggleTerminal)),
-        ("Clear terminal", Box::new(ClearTerminal)),
-        ("Stop turn", Box::new(StopThread)),
-        ("Archive thread", Box::new(ArchiveThread)),
-        ("Settle / unsettle thread", Box::new(ToggleSettled)),
-        ("Move thread to section", Box::new(MoveToSection)),
-        ("Fold / unfold section", Box::new(ToggleSection)),
-        (
-            "Show / hide settled threads",
-            Box::new(ToggleSettledSection),
-        ),
-        ("Open pull request", Box::new(OpenPullRequest)),
-        ("Show shortcuts", Box::new(ToggleShortcuts)),
-        ("Reload config", Box::new(ReloadConfig)),
-        ("Open config folder", Box::new(OpenConfigFolder)),
-    ]
-}
-
 fn default_bindings() -> Vec<KeyBinding> {
     use text_input::*;
     let mut bindings = vec![

@@ -1,0 +1,539 @@
+use super::*;
+
+/// A file picked for the next message, while and after it uploads.
+pub(super) struct PendingAttachment {
+    pub(super) key: u64,
+    pub(super) path: std::path::PathBuf,
+    pub(super) kind: &'static str,
+    pub(super) name: String,
+    pub(super) mime: &'static str,
+    pub(super) size: u64,
+    /// The server's id, once it issued an upload URL.
+    pub(super) attachment_id: Option<String>,
+    pub(super) state: UploadState,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum UploadState {
+    Uploading,
+    Ready,
+    Failed(String),
+}
+
+impl PendingAttachment {
+    pub(super) fn message_value(&self) -> Option<serde_json::Value> {
+        let id = self.attachment_id.as_ref()?;
+        (self.state == UploadState::Ready).then(|| {
+            serde_json::json!({
+                "type": self.kind, "id": id, "name": self.name,
+                "mimeType": self.mime, "sizeBytes": self.size,
+            })
+        })
+    }
+}
+
+impl Workspace {
+    /// The model and modes a new thread in the project starts with: the latest thread's
+    /// (see rpc::launch_defaults_from), with the model the user picked, if any.
+    pub(super) fn launch_defaults(&self, project_id: &str) -> protocol::LaunchDefaults {
+        let project = self.projects.iter().find(|p| p.id == project_id);
+        let recent = self
+            .threads
+            .values()
+            .filter(|t| t.project_id == project_id && t.model_selection.is_some())
+            .max_by(|a, b| a.sort_key().cmp(b.sort_key()))
+            .or_else(|| {
+                self.threads
+                    .values()
+                    .max_by(|a, b| a.sort_key().cmp(b.sort_key()))
+            });
+        let mut defaults = rpc::launch_defaults_from(recent, project);
+        if let Some(model) = &self.new_thread_model {
+            defaults.model_selection = model.clone();
+        } else if let Some(model) =
+            protocol::usable_model(&defaults.model_selection, &|i| self.provider_usable(i))
+        {
+            // The last model's provider is missing here: start on one that runs.
+            defaults.model_selection = model;
+        }
+        defaults.new_worktree = self.new_thread_worktree;
+        defaults
+    }
+
+    pub(super) fn toggle_worktree(
+        &mut self,
+        _: &ToggleWorktree,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_thread_worktree = !self.new_thread_worktree;
+        self.notice = Some(if self.new_thread_worktree {
+            "New threads start in a git worktree of their own.".into()
+        } else {
+            "New threads start in the project folder.".into()
+        });
+        cx.notify();
+    }
+
+    /// The model the next new thread starts on.
+    pub(super) fn new_thread_model(&self) -> serde_json::Value {
+        match self.current_project_id() {
+            Some(project_id) => self.launch_defaults(&project_id).model_selection,
+            None => self.new_thread_model.clone().unwrap_or_else(|| {
+                let (instance, model) = protocol::DEFAULT_MODEL_SELECTION;
+                let default = protocol::model_selection(instance, model);
+                protocol::usable_model(&default, &|i| self.provider_usable(i)).unwrap_or(default)
+            }),
+        }
+    }
+
+    pub(super) fn cycle_model(&mut self, _: &CycleModel, _: &mut Window, cx: &mut Context<Self>) {
+        let next =
+            protocol::next_usable_model(&self.new_thread_model(), &|i| self.provider_usable(i));
+        self.set_new_thread_model(next, cx);
+    }
+
+    pub(super) fn set_new_thread_model(&mut self, next: serde_json::Value, cx: &mut Context<Self>) {
+        self.notice = Some(if self.current_thread().is_some() {
+            format!(
+                "New threads start on {}. This thread keeps its model.",
+                protocol::model_label(&next)
+            )
+        } else {
+            format!("This thread starts on {}.", protocol::model_label(&next))
+        });
+        self.new_thread_model = Some(next);
+        cx.notify();
+    }
+
+    pub(super) fn send_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).text().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let Some(rpc) = self.rpc.clone() else { return };
+        if self
+            .attachments
+            .iter()
+            .any(|a| a.state == UploadState::Uploading)
+        {
+            self.notice = Some("Wait for the attachments to finish uploading.".into());
+            cx.notify();
+            return;
+        }
+        let attachments: Vec<_> = self
+            .attachments
+            .iter()
+            .filter_map(PendingAttachment::message_value)
+            .collect();
+        if let Some(thread) = self.current_thread() {
+            // Writing to a settled thread brings it back from Settled.
+            if thread.is_settled() {
+                rpc.dispatch("Unsettle", protocol::unsettle_thread(&thread.id));
+            }
+            rpc.dispatch(
+                "Send",
+                protocol::send_message(&thread.id, &text, &attachments, thread.is_working()),
+            );
+        } else if let Some(project_id) = self.current_project_id() {
+            if !self.any_provider_usable() {
+                self.notice = Some(
+                    "No agent CLI found on this computer. Install Codex CLI or Claude Code, sign in, then press Check again."
+                        .into(),
+                );
+                cx.notify();
+                return;
+            }
+            let defaults = self.launch_defaults(&project_id);
+            rpc.launch_thread(protocol::launch_thread(
+                &project_id,
+                &defaults,
+                &text,
+                &attachments,
+            ));
+        } else {
+            self.notice = Some("Add a project first: choose its folder with Add project.".into());
+            cx.notify();
+            return;
+        }
+        if let Some(thread) = self
+            .selected_thread
+            .clone()
+            .and_then(|id| self.threads.get_mut(&id))
+        {
+            thread.settled_at = None;
+        }
+        self.composer.update(cx, |input, cx| input.set_text("", cx));
+        self.attachments.clear();
+        self.notice = None;
+        window.focus(&self.composer.focus_handle(cx));
+        cx.notify();
+    }
+
+    /// Asks for a folder and adds it as a project, then starts a draft thread in it.
+    pub(super) fn attach_files(
+        &mut self,
+        _: &AttachFiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rpc.is_none() {
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            this.update_in(cx, |this, _, cx| {
+                for path in paths {
+                    this.add_attachment(path);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks the server for an upload URL for one file; the upload follows the answer.
+    pub(super) fn add_attachment(&mut self, path: std::path::PathBuf) {
+        let Some(rpc) = self.rpc.clone() else { return };
+        let (kind, mime) = protocol::attachment_kind(&path);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "attachment".into());
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        self.next_query += 1;
+        let key = self.next_query;
+        let state = if size == 0 {
+            UploadState::Failed("the file is empty".into())
+        } else if size > protocol::attachment_limit(kind) {
+            UploadState::Failed(format!(
+                "larger than {} MB",
+                protocol::attachment_limit(kind) >> 20
+            ))
+        } else {
+            rpc.query(
+                format!("upload:{key}"),
+                protocol::method::CREATE_UPLOAD_URL,
+                serde_json::json!({ "type": kind, "name": name, "mimeType": mime, "sizeBytes": size }),
+            );
+            UploadState::Uploading
+        };
+        self.attachments.push(PendingAttachment {
+            key,
+            path,
+            kind,
+            name,
+            mime,
+            size,
+            attachment_id: None,
+            state,
+        });
+    }
+
+    pub(super) fn on_upload_url(
+        &mut self,
+        local: &str,
+        result: Result<serde_json::Value, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(attachment) = self
+            .attachments
+            .iter_mut()
+            .find(|a| a.key.to_string() == local)
+        else {
+            return;
+        };
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                attachment.state = UploadState::Failed(error);
+                return;
+            }
+        };
+        let id = value.get("attachmentId").and_then(|v| v.as_str());
+        let url = value.get("relativeUrl").and_then(|v| v.as_str());
+        let (Some(id), Some(url), Some(origin)) = (id, url, self.server_url.clone()) else {
+            attachment.state = UploadState::Failed("the server gave no upload URL".into());
+            return;
+        };
+        attachment.attachment_id = Some(id.to_string());
+        let key = attachment.key;
+        let path = attachment.path.clone();
+        let mime = attachment.mime;
+        let url = format!("{origin}{url}");
+        let task = cx.background_executor().spawn(async move {
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            ureq::post(&url)
+                .header("Content-Type", mime)
+                .send(&bytes[..])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if let Some(a) = this.attachments.iter_mut().find(|a| a.key == key) {
+                    a.state = match result {
+                        Ok(()) => UploadState::Ready,
+                        Err(error) => UploadState::Failed(error),
+                    };
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn remove_attachment(&mut self, key: u64, cx: &mut Context<Self>) {
+        if let Some(index) = self.attachments.iter().position(|a| a.key == key) {
+            let removed = self.attachments.remove(index);
+            if let (Some(id), Some(rpc)) = (removed.attachment_id, &self.rpc) {
+                rpc.query(
+                    "delete-attachment",
+                    protocol::method::DELETE_ATTACHMENT,
+                    serde_json::json!({ "attachmentId": id }),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn focus_composer(
+        &mut self,
+        _: &FocusComposer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.composer.focus_handle(cx));
+    }
+
+    /// The models a new thread can start on, by provider; a missing provider's models are
+    /// shown but cannot be picked.
+    pub(super) fn render_model_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.new_thread_model();
+        let mut menu = div().flex().flex_col().gap_1().text_sm();
+        let mut last_instance = "";
+        for (instance, model, label) in protocol::MODEL_CHOICES {
+            let usable = self.provider_usable(instance);
+            if *instance != last_instance {
+                last_instance = instance;
+                let status = self
+                    .providers
+                    .as_ref()
+                    .and_then(|list| list.iter().find(|pr| pr.instance_id == *instance));
+                let note = match status {
+                    Some(pr) if pr.installed => pr.version.clone().unwrap_or_default(),
+                    Some(pr) => format!("`{}` not found", pr.command),
+                    None => String::new(),
+                };
+                menu = menu.child(
+                    div()
+                        .mt_1()
+                        .flex()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(protocol::provider_label(instance))
+                        .child(note),
+                );
+            }
+            let selected = protocol::selection_instance(&current) == *instance
+                && current.get("model").and_then(|m| m.as_str()) == Some(*model);
+            let selection = protocol::model_selection(instance, model);
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("model-{instance}-{model}")))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .when(selected, |el| el.bg(p.row_selected))
+                    .when(usable, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(p.row_hover))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.model_menu_open = false;
+                                this.set_new_thread_model(selection.clone(), cx);
+                            }))
+                    })
+                    .when(!usable, |el| el.text_color(p.muted))
+                    .child(format!("{}{label}", if selected { "✓ " } else { "" })),
+            );
+        }
+        menu.into_any_element()
+    }
+
+    pub(super) fn render_composer(
+        &self,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hint = format!(
+            "Enter to send · {} new thread · {} rename · {} shortcuts",
+            window.keystroke_text_for(&NewThread),
+            window.keystroke_text_for(&RenameThread),
+            window.keystroke_text_for(&ToggleShortcuts),
+        );
+        // An open thread shows its own model; a new thread shows the one it will start on,
+        // which a click or the CycleModel key changes.
+        let model = match self.current_thread() {
+            Some(thread) => {
+                let label = thread
+                    .model_selection
+                    .as_ref()
+                    .map(protocol::model_label)
+                    .unwrap_or_else(|| "Default model".into());
+                let label = match (&thread.worktree_path, &thread.branch) {
+                    (Some(_), Some(branch)) => format!("{label} · worktree {branch}"),
+                    (Some(_), None) => format!("{label} · worktree"),
+                    _ => label,
+                };
+                div().text_color(p.muted).child(label).into_any_element()
+            }
+            None => {
+                let keys = window.keystroke_text_for(&CycleModel);
+                let label = protocol::model_label(&self.new_thread_model());
+                let label = if keys.is_empty() {
+                    label
+                } else {
+                    format!("{label} · {keys}")
+                };
+                let place = if self.new_thread_worktree {
+                    "New worktree"
+                } else {
+                    "Project folder"
+                };
+                let place_keys = window.keystroke_text_for(&ToggleWorktree);
+                let place = if place_keys.is_empty() {
+                    place.to_string()
+                } else {
+                    format!("{place} · {place_keys}")
+                };
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        dynamic_button(
+                            "model-picker".into(),
+                            format!("{label} {}", if self.model_menu_open { "▴" } else { "▾" }),
+                            p,
+                        )
+                        .text_xs()
+                        .when(self.model_menu_open, |el| el.bg(p.row_selected))
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.model_menu_open = !this.model_menu_open;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        dynamic_button("worktree-picker".into(), place, p)
+                            .text_xs()
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_worktree(&ToggleWorktree, window, cx)
+                            })),
+                    )
+                    .into_any_element()
+            }
+        };
+        let attach_keys = window.keystroke_text_for(&AttachFiles);
+        let attach_label = if attach_keys.is_empty() {
+            "Attach".to_string()
+        } else {
+            format!("Attach · {attach_keys}")
+        };
+        let attach = dynamic_button("attach-files".into(), attach_label, p)
+            .text_xs()
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.attach_files(&AttachFiles, window, cx)
+            }));
+        let chips = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(self.attachments.iter().map(|a| {
+                let key = a.key;
+                let (label, color) = match &a.state {
+                    UploadState::Uploading => (format!("{} · uploading…", a.name), p.muted),
+                    UploadState::Ready => (a.name.clone(), p.text),
+                    UploadState::Failed(error) => {
+                        (format!("{} · failed: {error}", a.name), p.danger)
+                    }
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(p.border)
+                    .text_xs()
+                    .text_color(color)
+                    .child(label)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("attachment-remove-{key}")))
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(p.muted)
+                            .hover(|el| el.bg(p.row_hover))
+                            .child("✕")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.remove_attachment(key, cx)
+                            })),
+                    )
+            }));
+        div()
+            .px_8()
+            .pb_5()
+            .pt_2()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .rounded_2xl()
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.surface)
+                    .shadow_sm()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(
+                        self.model_menu_open && self.current_thread().is_none(),
+                        |el| el.child(self.render_model_menu(p, cx)),
+                    )
+                    .when(!self.attachments.is_empty(), |el| el.child(chips))
+                    .child(self.composer.clone())
+                    .child(div().flex().child(attach)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(div().flex().items_center().gap_3().child(model).child(hint))
+                    .when_some(self.notice.clone(), |el, notice| el.child(notice)),
+            )
+            .into_any_element()
+    }
+}
