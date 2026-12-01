@@ -78,7 +78,7 @@ pub(super) fn keys_for(window: &gpui::Window, action: &dyn gpui::Action) -> Stri
     if keys != action.name() {
         return keys;
     }
-    ["RespondCard", "Terminal"]
+    ["RespondCard", "ReviewPanel", "Terminal"]
         .into_iter()
         .filter_map(|name| gpui::KeyContext::parse(name).ok())
         .find_map(|context| {
@@ -93,4 +93,13 @@ pub(super) fn keys_for(window: &gpui::Window, action: &dyn gpui::Action) -> Stri
                 .join(" ")
         })
         .unwrap_or_default()
+}
+
+/// A button label with its keys after it, when it has any.
+pub(super) fn with_keys(label: String, keys: String) -> String {
+    if keys.is_empty() {
+        label
+    } else {
+        format!("{label}  {keys}")
+    }
 }

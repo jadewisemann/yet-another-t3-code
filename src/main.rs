@@ -1,6 +1,7 @@
 mod activity;
 mod commands;
 mod config;
+mod diff_files;
 mod keymap;
 mod local;
 mod markdown;

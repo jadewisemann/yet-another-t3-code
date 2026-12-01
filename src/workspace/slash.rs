@@ -51,6 +51,7 @@ impl Workspace {
             Needs::NewThread => self.current_thread().is_none(),
             Needs::Approval => self.waiting_approval().is_some(),
             Needs::OtherWaiting => self.next_waiting_thread().is_some(),
+            Needs::Review => self.diff.is_some(),
         }
     }
 

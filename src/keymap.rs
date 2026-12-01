@@ -63,6 +63,10 @@ actions!(
         NextWaiting,
         /// Find a thread by title, project or section.
         QuickOpen,
+        /// Show the next file in the review panel.
+        NextFile,
+        /// Show the previous file in the review panel.
+        PreviousFile,
         /// Find and run a command.
         CommandPalette,
         /// Archive the open thread.
@@ -141,6 +145,12 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-p", QuickOpen, Some("Workspace")),
         KeyBinding::new("secondary-k", QuickOpen, Some("Workspace")),
         KeyBinding::new("secondary-shift-p", CommandPalette, Some("Workspace")),
+        // The review panel, while it has focus.
+        KeyBinding::new("down", NextFile, Some("ReviewPanel")),
+        KeyBinding::new("up", PreviousFile, Some("ReviewPanel")),
+        KeyBinding::new("j", NextFile, Some("ReviewPanel")),
+        KeyBinding::new("k", PreviousFile, Some("ReviewPanel")),
+        KeyBinding::new("escape", ToggleDiff, Some("ReviewPanel")),
         // The approval card, while it has focus.
         KeyBinding::new("enter", ApproveRequest, Some("RespondCard")),
         KeyBinding::new("alt-enter", ApproveForSession, Some("RespondCard")),

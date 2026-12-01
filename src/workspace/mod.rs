@@ -117,6 +117,11 @@ pub struct Workspace {
     turns: TurnLedger,
     /// Set while the diff panel is open.
     diff: Option<DiffView>,
+    /// The review panel takes J, K and Escape while it has focus.
+    review_focus: FocusHandle,
+    resizing_review: bool,
+    /// Lines the open thread's last turn added and removed: (thread, turn, counts once known).
+    change_stats: Option<(String, u64, Option<(usize, usize)>)>,
     terminal: Option<Entity<TerminalPanel>>,
     terminal_visible: bool,
     /// Files picked for the next message.
@@ -257,6 +262,9 @@ impl Workspace {
             _ticker: None,
             turns: TurnLedger::default(),
             diff: None,
+            review_focus: cx.focus_handle(),
+            resizing_review: false,
+            change_stats: None,
             terminal: None,
             terminal_visible: false,
             attachments: Vec::new(),
@@ -356,6 +364,7 @@ impl Workspace {
             self.turns = TurnLedger::default();
             self.refresh_diff();
             self.refresh_pull_requests();
+            self.refresh_change_stats();
             if let Some(rpc) = &self.rpc {
                 rpc.subscribe_thread(thread_id.clone());
             }
@@ -445,6 +454,17 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::decline_request))
             .on_action(cx.listener(Self::next_waiting))
             .on_action(cx.listener(Self::quick_open))
+            .on_action(cx.listener(Self::next_file))
+            .on_action(cx.listener(Self::previous_file))
+            .on_mouse_move(
+                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                    this.resize_review(event.position.x, window, cx)
+                }),
+            )
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseUpEvent, _, _| this.end_review_resize()),
+            )
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::archive_thread))
             .on_action(cx.listener(Self::toggle_settled))

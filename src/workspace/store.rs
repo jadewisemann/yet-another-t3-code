@@ -147,6 +147,7 @@ impl Workspace {
                 self.turns = TurnLedger::from_projection(&projection);
                 self.refresh_diff();
                 self.refresh_pull_requests();
+                self.refresh_change_stats();
                 self.requests = projection
                     .turn_items
                     .iter()
@@ -175,6 +176,7 @@ impl Workspace {
                 if self.turns.apply_event(&event) {
                     self.refresh_diff();
                     self.refresh_pull_requests();
+                    self.refresh_change_stats();
                 }
                 if let Some(request) = protocol::request_from_event(&event) {
                     match self.requests.iter_mut().find(|r| r.id == request.id) {
@@ -226,6 +228,9 @@ impl Workspace {
         if key == "providers" {
             return self.on_providers(result);
         }
+        if key.starts_with("stats:") {
+            return self.on_change_stats(&key, result);
+        }
         let Some(diff) = &mut self.diff else { return };
         if diff.request_key.as_deref() != Some(key.as_str()) {
             return;
@@ -233,14 +238,12 @@ impl Workspace {
         diff.request_key = None;
         diff.state = match result {
             Ok(value) => {
-                let lines: Vec<_> = protocol::turn_diff_lines(&value)
-                    .into_iter()
-                    .map(|(kind, line)| (kind, SharedString::from(line)))
-                    .collect();
-                if lines.is_empty() {
+                let files = crate::diff_files::split_files(&protocol::turn_diff_lines(&value));
+                if files.is_empty() {
                     DiffState::Empty
                 } else {
-                    DiffState::Ready(Rc::new(lines))
+                    diff.file = diff.file.min(files.len() - 1);
+                    DiffState::Ready(Rc::new(files))
                 }
             }
             Err(error) => {

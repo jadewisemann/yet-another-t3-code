@@ -35,6 +35,8 @@ pub enum Needs {
     Approval,
     /// Another thread waits for the user.
     OtherWaiting,
+    /// The review panel is open.
+    Review,
 }
 
 impl Command {
@@ -116,6 +118,13 @@ pub static COMMANDS: &[Command] = &[
         boxed::<ToggleDiffScope>,
     )
     .needs(Needs::Thread),
+    Command::new("next-file", "Next file in the review", boxed::<NextFile>).needs(Needs::Review),
+    Command::new(
+        "previous-file",
+        "Previous file in the review",
+        boxed::<PreviousFile>,
+    )
+    .needs(Needs::Review),
     Command::new("pr", "Open pull request", boxed::<OpenPullRequest>).needs(Needs::Thread),
     Command::new("terminal", "Show terminal", boxed::<ToggleTerminal>),
     Command::new("clear-terminal", "Clear terminal", boxed::<ClearTerminal>),

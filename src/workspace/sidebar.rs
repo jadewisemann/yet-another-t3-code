@@ -13,6 +13,9 @@ pub(super) struct SidebarState {
     /// Projects whose settled section is unfolded.
     #[serde(default)]
     pub(super) settled_open: HashSet<String>,
+    /// The review panel's width, once the user dragged it.
+    #[serde(default)]
+    pub(super) review_width: Option<f32>,
 }
 
 impl SidebarState {

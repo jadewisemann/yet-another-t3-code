@@ -269,11 +269,18 @@ impl Workspace {
             })
             .when(thread.is_some() && !editing && self.diff.is_none(), |el| {
                 el.child(
-                    button(
-                        "diff",
-                        format!("Changes  {}", window.keystroke_text_for(&ToggleDiff)),
+                    dynamic_button(
+                        "diff".into(),
+                        with_keys(
+                            match self.change_label() {
+                                Some(stats) => format!("Changes {stats}"),
+                                None => "Changes".into(),
+                            },
+                            window.keystroke_text_for(&ToggleDiff),
+                        ),
                         p,
                     )
+                    .when(self.change_label().is_some(), |el| el.text_color(p.accent))
                     .on_click(cx.listener(
                         |this, _: &ClickEvent, window, cx| {
                             this.toggle_diff(&ToggleDiff, window, cx)
