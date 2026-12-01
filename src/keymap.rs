@@ -101,6 +101,7 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", Submit, Some("TextInput")),
         KeyBinding::new("escape", Cancel, Some("TextInput")),
         KeyBinding::new("tab", Complete, Some("TextInput")),
+        KeyBinding::new("shift-enter", Newline, Some("TextInput")),
         KeyBinding::new("up", Up, Some("TextInput")),
         KeyBinding::new("down", Down, Some("TextInput")),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),

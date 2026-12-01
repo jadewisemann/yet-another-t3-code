@@ -632,7 +632,7 @@ impl Workspace {
             _ => None,
         };
         let hint = format!(
-            "Enter sends · / for commands · {} shortcuts",
+            "Enter sends · Shift-Enter new line · / for commands · {} shortcuts",
             window.keystroke_text_for(&ToggleShortcuts),
         );
         div()

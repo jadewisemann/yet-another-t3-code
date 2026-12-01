@@ -143,7 +143,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(config_notice: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| TextInput::new("Message the agent…", cx));
+        let composer = cx.new(|cx| TextInput::multiline("Message the agent…", cx));
         let rename_input = cx.new(|cx| TextInput::new("Thread name", cx));
         let section_input =
             cx.new(|cx| TextInput::new("Section name (empty: no section, Tab: complete)", cx));
