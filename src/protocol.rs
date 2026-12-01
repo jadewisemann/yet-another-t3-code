@@ -105,6 +105,26 @@ pub struct ThreadShell {
     /// The sidebar section the user filed the thread under (a yatt-server extension).
     #[serde(default)]
     pub section: Option<String>,
+    #[serde(default)]
+    pub last_visited_at: Option<String>,
+    #[serde(default)]
+    pub latest_run_id: Option<String>,
+    #[serde(default)]
+    pub latest_run_completed_at: Option<String>,
+    /// When the run in progress started.
+    #[serde(default)]
+    pub activity_run_started_at: Option<String>,
+}
+
+/// What a thread's sidebar icon says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadState {
+    Idle,
+    Running,
+    /// An approval or a question waits for the user.
+    NeedsYou,
+    /// A run finished since the user last looked.
+    Unread,
 }
 
 impl ThreadShell {
@@ -127,6 +147,27 @@ impl ThreadShell {
         self.pending_runtime_request
             .as_ref()
             .is_some_and(|v| !v.is_null())
+    }
+
+    /// The thread's state for its sidebar icon. `seen_run` is the latest run the user saw
+    /// finish in this window, which the server's visit time may not cover yet.
+    pub fn state(&self, seen_run: Option<&str>) -> ThreadState {
+        if self.needs_attention() {
+            return ThreadState::NeedsYou;
+        }
+        if self.is_working() {
+            return ThreadState::Running;
+        }
+        let finished_unseen = match (&self.latest_run_completed_at, &self.last_visited_at) {
+            (Some(done), Some(visited)) => done > visited,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if finished_unseen && self.latest_run_id.as_deref() != seen_run {
+            ThreadState::Unread
+        } else {
+            ThreadState::Idle
+        }
     }
 
     /// The time the sidebar sorts by: the last thing the user did, else the last change.
@@ -212,6 +253,8 @@ pub struct TurnLedger {
     completed_runs: std::collections::HashSet<String>,
     /// Ready checkpoints as (run id, turn).
     checkpoints: Vec<(String, u64)>,
+    /// Runs waiting behind the active one, with the user message each will send.
+    queued: std::collections::HashMap<String, String>,
 }
 
 impl TurnLedger {
@@ -243,10 +286,19 @@ impl TurnLedger {
         let Some(id) = run.get("id").and_then(Value::as_str) else {
             return;
         };
-        if run.get("status").and_then(Value::as_str) == Some("completed") {
+        let status = run.get("status").and_then(Value::as_str);
+        if status == Some("completed") {
             self.completed_runs.insert(id.to_string());
         } else {
             self.completed_runs.remove(id);
+        }
+        match run.get("userMessageId").and_then(Value::as_str) {
+            Some(message) if status == Some("queued") => {
+                self.queued.insert(id.to_string(), message.to_string());
+            }
+            _ => {
+                self.queued.remove(id);
+            }
         }
     }
 
@@ -259,6 +311,11 @@ impl TurnLedger {
         {
             self.checkpoints.push((run.to_string(), turn));
         }
+    }
+
+    /// User messages that wait for the active run to end.
+    pub fn queued_messages(&self) -> std::collections::HashSet<String> {
+        self.queued.values().cloned().collect()
     }
 
     /// The last turn whose changes can be shown, or 0 before any.
@@ -493,6 +550,9 @@ pub struct RequestItem {
     pub prompt: Option<String>,
     #[serde(default)]
     pub questions: Vec<Question>,
+    /// The provider's id for the item the request guards (a command, a file change).
+    #[serde(default)]
+    pub native_item_ref: Option<Value>,
 }
 
 impl RequestItem {
@@ -585,10 +645,23 @@ pub struct ProviderStatus {
     pub installed: bool,
     #[serde(default)]
     pub version: Option<String>,
+    /// Where the server found the CLI.
+    #[serde(default)]
+    pub binary_path: Option<String>,
     #[serde(default)]
     pub message: Option<String>,
     #[serde(default)]
     pub install_url: Option<String>,
+    /// What to run in a terminal to install the CLI and to sign in to it.
+    #[serde(default)]
+    pub install_command: Option<String>,
+    #[serde(default)]
+    pub login_command: Option<String>,
+    /// Whether the CLI is signed in; `None` when it did not say.
+    #[serde(default)]
+    pub signed_in: Option<bool>,
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 pub fn providers_from(value: &Value) -> Vec<ProviderStatus> {
@@ -728,6 +801,7 @@ pub fn send_message(
     text: &str,
     attachments: &[Value],
     thread_is_working: bool,
+    model: Option<&Value>,
 ) -> Value {
     let command_id = new_id();
     // Same choice as the web composer: a message sent while a run is going waits for it.
@@ -736,7 +810,7 @@ pub fn send_message(
     } else {
         json!({ "type": "start_immediately" })
     };
-    json!({
+    let mut command = json!({
         "type": "message.dispatch",
         "commandId": command_id,
         "createdBy": "user",
@@ -746,7 +820,12 @@ pub fn send_message(
         "text": text,
         "attachments": attachments,
         "dispatchMode": dispatch_mode,
-    })
+    });
+    // yatt-server runs this turn and the later ones on it (EXT-11); T3 Code ignores it.
+    if let Some(model) = model {
+        command["modelSelection"] = model.clone();
+    }
+    command
 }
 
 /// Answers an approval: `accept`, `acceptForSession` or `decline`.
@@ -1056,7 +1135,7 @@ mod tests {
             attachment_kind(Path::new("blob")),
             ("file", "application/octet-stream")
         );
-        let message = send_message("t", "hi", &[json!({"id": "a"})], false);
+        let message = send_message("t", "hi", &[json!({"id": "a"})], false, None);
         assert_eq!(message["attachments"], json!([{"id": "a"}]));
     }
 

@@ -53,6 +53,24 @@ actions!(
         ClearTerminal,
         /// Stop the running turn in the open thread.
         StopThread,
+        /// Approve the open thread's waiting request.
+        ApproveRequest,
+        /// Approve the waiting request and the same kind for the rest of the session.
+        ApproveForSession,
+        /// Deny the open thread's waiting request.
+        DeclineRequest,
+        /// Open the next thread that waits for an approval or an answer.
+        NextWaiting,
+        /// Open or close the settings screen.
+        OpenSettings,
+        /// Find a thread by title, project or section.
+        QuickOpen,
+        /// Show the next file in the review panel.
+        NextFile,
+        /// Show the previous file in the review panel.
+        PreviousFile,
+        /// Find and run a command.
+        CommandPalette,
         /// Archive the open thread.
         ArchiveThread,
         /// Settle the open thread, or bring a settled one back.
@@ -78,42 +96,6 @@ actions!(
     ]
 );
 
-/// Actions shown in the shortcut list, in order.
-pub fn listed_actions() -> Vec<(&'static str, Box<dyn Action>)> {
-    vec![
-        ("New thread", Box::new(NewThread)),
-        ("Add project", Box::new(AddProject)),
-        ("Rename thread", Box::new(RenameThread)),
-        ("Switch model for new threads", Box::new(CycleModel)),
-        (
-            "New thread in a worktree / the project folder",
-            Box::new(ToggleWorktree),
-        ),
-        ("Next thread", Box::new(NextThread)),
-        ("Previous thread", Box::new(PreviousThread)),
-        ("Focus message box", Box::new(FocusComposer)),
-        ("Attach files", Box::new(AttachFiles)),
-        ("Toggle sidebar", Box::new(ToggleSidebar)),
-        ("Show changes", Box::new(ToggleDiff)),
-        ("Changes: this turn / all turns", Box::new(ToggleDiffScope)),
-        ("Show terminal", Box::new(ToggleTerminal)),
-        ("Clear terminal", Box::new(ClearTerminal)),
-        ("Stop turn", Box::new(StopThread)),
-        ("Archive thread", Box::new(ArchiveThread)),
-        ("Settle / unsettle thread", Box::new(ToggleSettled)),
-        ("Move thread to section", Box::new(MoveToSection)),
-        ("Fold / unfold section", Box::new(ToggleSection)),
-        (
-            "Show / hide settled threads",
-            Box::new(ToggleSettledSection),
-        ),
-        ("Open pull request", Box::new(OpenPullRequest)),
-        ("Show shortcuts", Box::new(ToggleShortcuts)),
-        ("Reload config", Box::new(ReloadConfig)),
-        ("Open config folder", Box::new(OpenConfigFolder)),
-    ]
-}
-
 fn default_bindings() -> Vec<KeyBinding> {
     use text_input::*;
     let mut bindings = vec![
@@ -137,6 +119,9 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", Submit, Some("TextInput")),
         KeyBinding::new("escape", Cancel, Some("TextInput")),
         KeyBinding::new("tab", Complete, Some("TextInput")),
+        KeyBinding::new("shift-enter", Newline, Some("TextInput")),
+        KeyBinding::new("up", Up, Some("TextInput")),
+        KeyBinding::new("down", Down, Some("TextInput")),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
         // Workspace commands. These also work while typing, because the inputs sit inside
         // the workspace and pass keys they do not handle up to it.
@@ -158,6 +143,20 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-alt-d", ToggleDiffScope, Some("Workspace")),
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("Workspace")),
         KeyBinding::new("secondary-.", StopThread, Some("Workspace")),
+        KeyBinding::new("secondary-shift-j", NextWaiting, Some("Workspace")),
+        KeyBinding::new("secondary-p", QuickOpen, Some("Workspace")),
+        KeyBinding::new("secondary-k", QuickOpen, Some("Workspace")),
+        KeyBinding::new("secondary-shift-p", CommandPalette, Some("Workspace")),
+        // The review panel, while it has focus.
+        KeyBinding::new("down", NextFile, Some("ReviewPanel")),
+        KeyBinding::new("up", PreviousFile, Some("ReviewPanel")),
+        KeyBinding::new("j", NextFile, Some("ReviewPanel")),
+        KeyBinding::new("k", PreviousFile, Some("ReviewPanel")),
+        KeyBinding::new("escape", ToggleDiff, Some("ReviewPanel")),
+        // The approval card, while it has focus.
+        KeyBinding::new("enter", ApproveRequest, Some("RespondCard")),
+        KeyBinding::new("alt-enter", ApproveForSession, Some("RespondCard")),
+        KeyBinding::new("escape", DeclineRequest, Some("RespondCard")),
         KeyBinding::new(
             "secondary-shift-backspace",
             ArchiveThread,
@@ -170,7 +169,8 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-alt-p", OpenPullRequest, Some("Workspace")),
         KeyBinding::new("secondary-/", ToggleShortcuts, Some("Workspace")),
         KeyBinding::new("secondary-shift-,", ReloadConfig, Some("Workspace")),
-        KeyBinding::new("secondary-,", OpenConfigFolder, Some("Workspace")),
+        KeyBinding::new("secondary-,", OpenSettings, Some("Workspace")),
+        KeyBinding::new("escape", OpenSettings, Some("Settings")),
         KeyBinding::new("secondary-q", Quit, None),
     ];
     if cfg!(target_os = "macos") {

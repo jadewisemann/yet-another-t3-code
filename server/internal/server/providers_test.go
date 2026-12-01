@@ -101,3 +101,89 @@ func TestMissingAgentFailsWithErrorItem(t *testing.T) {
 	}
 	t.Fatal("no error item")
 }
+
+func TestReadSignIn(t *testing.T) {
+	cases := []struct {
+		driver, output string
+		succeeded      bool
+		want           string // "yes", "no", or "" for unknown
+		account        string
+	}{
+		{"codex", "Logged in using ChatGPT\n", true, "yes", "ChatGPT"},
+		{"codex", "Not logged in\n", false, "no", ""},
+		{"codex", "error: unrecognized subcommand 'login'\n", false, "", ""},
+		{claudeDriver, `{"loggedIn": true, "authMethod": "claude.ai", "email": "a@example.com"}`, true, "yes", "a@example.com"},
+		{claudeDriver, `{"loggedIn": false}`, false, "no", ""},
+		{claudeDriver, "Unknown command: auth\n", false, "", ""},
+	}
+	for _, c := range cases {
+		got, account := readSignIn(c.driver, c.output, c.succeeded)
+		state := ""
+		if got != nil && *got {
+			state = "yes"
+		} else if got != nil {
+			state = "no"
+		}
+		if state != c.want || account != c.account {
+			t.Errorf("readSignIn(%s, %q) = %q, %q; want %q, %q", c.driver, c.output, state, account, c.want, c.account)
+		}
+	}
+}
+
+func TestProbeProviderSignedOut(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "codex")
+	script := "#!/bin/sh\nif [ \"$1\" = login ]; then echo 'Not logged in'; exit 1; fi\necho 'codex-cli 1.0'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("YATT_TEST_BIN", bin)
+	st := probeProvider("codex", "codex", "Codex CLI", "codex", "", "YATT_TEST_BIN")
+	if !st.Installed || st.SignedIn == nil || *st.SignedIn || !strings.Contains(st.Message, "codex login") {
+		t.Fatalf("signed-out codex: %+v", st)
+	}
+}
+
+// A message can move its thread to another model of the same provider
+// (EXT-11), and is refused a model of another provider.
+func TestMessageChangesModel(t *testing.T) {
+	t.Setenv("YATT_CODEX_BIN", filepath.Join(t.TempDir(), "codex"))
+	s, err := New(Config{BaseDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	call := func(cmd map[string]any) error {
+		raw, _ := json.Marshal(cmd)
+		f := s.dispatchCommand
+		if cmd["type"] == "project.create" {
+			f = s.mutateProject
+		}
+		_, err := f(ctx, raw)
+		return err
+	}
+	must := func(cmd map[string]any) {
+		t.Helper()
+		if err := call(cmd); err != nil {
+			t.Fatalf("%v: %v", cmd["type"], err)
+		}
+	}
+	must(map[string]any{"type": "project.create", "commandId": "c0", "projectId": "p1", "title": "w", "workspaceRoot": t.TempDir()})
+	must(map[string]any{"type": "thread.create", "commandId": "c1", "threadId": "t1", "projectId": "p1",
+		"title": "x", "modelSelection": map[string]any{"instanceId": "codex", "model": "a"},
+		"runtimeMode": "full-access", "interactionMode": "default", "branch": nil, "worktreePath": nil})
+	if err := call(map[string]any{"type": "message.dispatch", "commandId": "c2", "threadId": "t1", "messageId": "m1", "text": "hi",
+		"modelSelection": map[string]any{"instanceId": claudeDriver, "model": "opus"}}); err == nil {
+		t.Fatal("another provider's model was accepted")
+	}
+	must(map[string]any{"type": "message.dispatch", "commandId": "c3", "threadId": "t1", "messageId": "m2", "text": "hi",
+		"modelSelection": map[string]any{"instanceId": "codex", "model": "b"}})
+	var model string
+	s.store.Read(func(st *store.State, _ int64) {
+		var sel struct{ Model string }
+		_ = json.Unmarshal(st.Threads["t1"].ModelSelection, &sel)
+		model = sel.Model
+	})
+	if model != "b" {
+		t.Fatalf("thread model = %q", model)
+	}
+}

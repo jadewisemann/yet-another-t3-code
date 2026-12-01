@@ -28,6 +28,12 @@ if (args[0] === "--version" || args[0] === "-v") {
   process.stdout.write("2.1.200 (Claude Code)\n");
   process.exit(0);
 }
+// `claude auth status`: signed in, unless FAKE_CLAUDE_SIGNED_OUT is set.
+if (args[0] === "auth" && args[1] === "status") {
+  const loggedIn = !process.env.FAKE_CLAUDE_SIGNED_OUT;
+  process.stdout.write(JSON.stringify(loggedIn ? { loggedIn, authMethod: "claude.ai", email: "dev@example.com" } : { loggedIn }) + "\n");
+  process.exit(loggedIn ? 0 : 1);
+}
 const flag = (name) => {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === name) return args[i + 1];
