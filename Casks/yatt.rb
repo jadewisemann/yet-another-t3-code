@@ -1,6 +1,6 @@
 cask "yatt" do
-  version "0.6.0"
-  sha256 "28cb3c8286d06a170fa368e33d5936fbbfcf3e412b5415e380e05c5fe9591920"
+  version "0.6.1"
+  sha256 "43caa2b568549c6e647652e8f344d50603aca0e94c727b95ebf5ce8e0a878e2b"
 
   url "https://github.com/jadewisemann/yet-another-t3-code/releases/download/v#{version}/YATT-macos-arm64.zip"
   name "YATT"
