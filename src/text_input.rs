@@ -37,6 +37,8 @@ actions!(
         Submit,
         Cancel,
         Complete,
+        Up,
+        Down,
     ]
 );
 
@@ -46,6 +48,9 @@ pub enum InputEvent {
     /// Tab: inputs that offer suggestions complete the text.
     Complete,
     Changed,
+    /// Up and Down: inputs with a list of suggestions move through it.
+    Up,
+    Down,
 }
 
 pub struct TextInput {
@@ -116,6 +121,14 @@ impl TextInput {
 
     fn complete(&mut self, _: &Complete, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(InputEvent::Complete);
+    }
+
+    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(InputEvent::Up);
+    }
+
+    fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(InputEvent::Down);
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -684,6 +697,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::complete))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

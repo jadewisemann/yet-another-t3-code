@@ -362,12 +362,103 @@ impl Workspace {
                         el.cursor_pointer()
                             .hover(move |s| s.bg(p.row_hover))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.model_menu_open = false;
+                                this.composer_menu = None;
                                 this.set_new_thread_model(selection.clone(), cx);
                             }))
                     })
                     .when(!usable, |el| el.text_color(p.muted))
                     .child(format!("{}{label}", if selected { "✓ " } else { "" })),
+            );
+        }
+        menu.into_any_element()
+    }
+
+    pub(super) fn toggle_composer_menu(&mut self, menu: ComposerMenu, cx: &mut Context<Self>) {
+        self.composer_menu = (self.composer_menu != Some(menu)).then_some(menu);
+        cx.notify();
+    }
+
+    /// The projects a new thread can start in.
+    fn render_project_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.current_project_id();
+        let mut menu = div().flex().flex_col().gap_0p5().text_sm().child(
+            div()
+                .px_2()
+                .text_xs()
+                .text_color(p.muted)
+                .child("Start the thread in"),
+        );
+        for project in self.projects.iter().filter(|p| p.archived_at.is_none()) {
+            let selected = current.as_deref() == Some(project.id.as_str());
+            let id = project.id.clone();
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("project-pick-{id}")))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.row_hover))
+                    .when(selected, |el| el.bg(p.row_selected))
+                    .child(format!(
+                        "{}{}",
+                        if selected { "✓ " } else { "" },
+                        project.title
+                    ))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.composer_menu = None;
+                        this.new_thread_in(id.clone(), window, cx);
+                    })),
+            );
+        }
+        menu.into_any_element()
+    }
+
+    /// Where a new thread runs: the project folder or a new git worktree.
+    fn render_folder_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let mut menu = div().flex().flex_col().gap_0p5().text_sm().child(
+            div()
+                .px_2()
+                .text_xs()
+                .text_color(p.muted)
+                .child("Run the thread in"),
+        );
+        for (worktree, label, detail) in [
+            (
+                false,
+                "Project folder",
+                "Work directly in the project's checkout",
+            ),
+            (
+                true,
+                "New worktree",
+                "A new branch and git worktree from HEAD",
+            ),
+        ] {
+            let selected = self.new_thread_worktree == worktree;
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("folder-pick-{worktree}")))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .flex()
+                    .gap_3()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.row_hover))
+                    .when(selected, |el| el.bg(p.row_selected))
+                    .child(
+                        div()
+                            .w(px(140.))
+                            .child(format!("{}{label}", if selected { "✓ " } else { "" })),
+                    )
+                    .child(div().text_color(p.muted).child(detail))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.composer_menu = None;
+                        if this.new_thread_worktree != worktree {
+                            this.toggle_worktree(&ToggleWorktree, window, cx);
+                        }
+                    })),
             );
         }
         menu.into_any_element()
@@ -379,86 +470,121 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hint = format!(
-            "Enter to send · {} new thread · {} rename · {} shortcuts",
-            window.keystroke_text_for(&NewThread),
-            window.keystroke_text_for(&RenameThread),
-            window.keystroke_text_for(&ToggleShortcuts),
-        );
-        // An open thread shows its own model; a new thread shows the one it will start on,
-        // which a click or the CycleModel key changes.
-        let model = match self.current_thread() {
+        let thread = self.current_thread();
+        let project_title = self
+            .current_project_id()
+            .and_then(|id| self.projects.iter().find(|p| p.id == id))
+            .map(|p| p.title.clone())
+            .unwrap_or_else(|| "No project".into());
+        let with_keys = |label: String, keys: String| {
+            if keys.is_empty() {
+                label
+            } else {
+                format!("{label}  {keys}")
+            }
+        };
+        let open = self.composer_menu;
+        let chip = |id: &'static str, label: String, menu: Option<ComposerMenu>| {
+            let is_open = menu.is_some() && open == menu;
+            let el = dynamic_button(
+                id.into(),
+                match menu {
+                    Some(_) => format!("{label} {}", if is_open { "▴" } else { "▾" }),
+                    None => label,
+                },
+                p,
+            )
+            .text_xs()
+            .when(is_open, |el| el.bg(p.row_selected));
+            match menu {
+                Some(menu) => el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.toggle_composer_menu(menu, cx)
+                })),
+                None => el.cursor_default(),
+            }
+        };
+        // A new thread's choices open menus; an open thread shows what it runs on.
+        let mut tools = div().flex().flex_wrap().items_center().gap_1p5();
+        match thread {
             Some(thread) => {
-                let label = thread
+                let model = thread
                     .model_selection
                     .as_ref()
                     .map(protocol::model_label)
                     .unwrap_or_else(|| "Default model".into());
-                let label = match (&thread.worktree_path, &thread.branch) {
-                    (Some(_), Some(branch)) => format!("{label} · worktree {branch}"),
-                    (Some(_), None) => format!("{label} · worktree"),
-                    _ => label,
+                let place = match (&thread.worktree_path, &thread.branch) {
+                    (Some(_), Some(branch)) => format!("Worktree {branch}"),
+                    (Some(_), None) => "Worktree".to_string(),
+                    _ => "Project folder".to_string(),
                 };
-                div().text_color(p.muted).child(label).into_any_element()
+                tools = tools.child(chip("chip-model", model, None)).child(chip(
+                    "chip-folder",
+                    place,
+                    None,
+                ));
             }
             None => {
-                let keys = window.keystroke_text_for(&CycleModel);
-                let label = protocol::model_label(&self.new_thread_model());
-                let label = if keys.is_empty() {
-                    label
-                } else {
-                    format!("{label} · {keys}")
-                };
-                let place = if self.new_thread_worktree {
-                    "New worktree"
-                } else {
-                    "Project folder"
-                };
-                let place_keys = window.keystroke_text_for(&ToggleWorktree);
-                let place = if place_keys.is_empty() {
-                    place.to_string()
-                } else {
-                    format!("{place} · {place_keys}")
-                };
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        dynamic_button(
-                            "model-picker".into(),
-                            format!("{label} {}", if self.model_menu_open { "▴" } else { "▾" }),
-                            p,
-                        )
-                        .text_xs()
-                        .when(self.model_menu_open, |el| el.bg(p.row_selected))
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.model_menu_open = !this.model_menu_open;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        dynamic_button("worktree-picker".into(), place, p)
-                            .text_xs()
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.toggle_worktree(&ToggleWorktree, window, cx)
-                            })),
-                    )
-                    .into_any_element()
+                tools = tools
+                    .child(chip(
+                        "chip-project",
+                        project_title,
+                        Some(ComposerMenu::Project),
+                    ))
+                    .child(chip(
+                        "chip-model",
+                        protocol::model_label(&self.new_thread_model()),
+                        Some(ComposerMenu::Model),
+                    ))
+                    .child(chip(
+                        "chip-folder",
+                        if self.new_thread_worktree {
+                            "New worktree".into()
+                        } else {
+                            "Project folder".into()
+                        },
+                        Some(ComposerMenu::Folder),
+                    ));
             }
-        };
-        let attach_keys = window.keystroke_text_for(&AttachFiles);
-        let attach_label = if attach_keys.is_empty() {
-            "Attach".to_string()
-        } else {
-            format!("Attach · {attach_keys}")
-        };
-        let attach = dynamic_button("attach-files".into(), attach_label, p)
+        }
+        tools = tools.child(
+            dynamic_button(
+                "attach-files".into(),
+                with_keys("Attach".into(), window.keystroke_text_for(&AttachFiles)),
+                p,
+            )
             .text_xs()
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.attach_files(&AttachFiles, window, cx)
-            }));
+            })),
+        );
+        let has_text = !self.composer.read(cx).text().trim().is_empty();
+        let slash = self.slash_items(cx);
+        let send_label = match (&slash, thread) {
+            (Some(_), _) => "Run",
+            (None, Some(t)) if t.is_working() => "Queue",
+            _ => "Send",
+        };
+        tools = tools.child(div().flex_1()).child(
+            div()
+                .id("composer-send")
+                .px_3()
+                .py_0p5()
+                .rounded_md()
+                .text_xs()
+                .map(|el| {
+                    if has_text {
+                        el.bg(p.text).text_color(p.background).cursor_pointer()
+                    } else {
+                        el.border_1().border_color(p.border).text_color(p.muted)
+                    }
+                })
+                .child(format!("{send_label} ⏎"))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    if !this.slash_submit(window, cx) {
+                        this.send_composer(window, cx);
+                    }
+                })),
+        );
         let chips = div()
             .flex()
             .flex_wrap()
@@ -498,6 +624,17 @@ impl Workspace {
                             })),
                     )
             }));
+        let menu: Option<AnyElement> = match (&slash, open, thread) {
+            (Some(items), _, _) => Some(self.render_slash_menu(items, p, window)),
+            (None, Some(ComposerMenu::Project), None) => Some(self.render_project_menu(p, cx)),
+            (None, Some(ComposerMenu::Model), None) => Some(self.render_model_menu(p, cx)),
+            (None, Some(ComposerMenu::Folder), None) => Some(self.render_folder_menu(p, cx)),
+            _ => None,
+        };
+        let hint = format!(
+            "Enter sends · / for commands · {} shortcuts",
+            window.keystroke_text_for(&ToggleShortcuts),
+        );
         div()
             .px_8()
             .pb_5()
@@ -517,23 +654,31 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .when(
-                        self.model_menu_open && self.current_thread().is_none(),
-                        |el| el.child(self.render_model_menu(p, cx)),
-                    )
+                    .when_some(menu, |el, menu| {
+                        el.child(div().pb_2().border_b_1().border_color(p.border).child(menu))
+                    })
                     .when(!self.attachments.is_empty(), |el| el.child(chips))
                     .child(self.composer.clone())
-                    .child(div().flex().child(attach)),
+                    .child(tools),
             )
             .child(
                 div()
                     .flex()
                     .justify_between()
+                    .gap_3()
                     .text_xs()
                     .text_color(p.muted)
-                    .child(div().flex().items_center().gap_3().child(model).child(hint))
+                    .child(hint)
                     .when_some(self.notice.clone(), |el, notice| el.child(notice)),
             )
             .into_any_element()
     }
+}
+
+/// The menus the composer's toolbar opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ComposerMenu {
+    Project,
+    Model,
+    Folder,
 }

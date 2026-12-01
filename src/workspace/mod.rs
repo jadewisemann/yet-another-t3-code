@@ -21,12 +21,13 @@ mod respond;
 mod review;
 mod shortcuts;
 mod sidebar;
+mod slash;
 mod store;
 mod terminal_dock;
 mod timeline;
 mod ui;
 
-use self::composer::PendingAttachment;
+use self::composer::{ComposerMenu, PendingAttachment};
 use self::review::{DiffState, DiffView, PullRequests};
 use self::sidebar::SidebarState;
 use self::ui::*;
@@ -122,7 +123,10 @@ pub struct Workspace {
     /// cannot (T3 Code itself).
     providers: Option<Vec<protocol::ProviderStatus>>,
     providers_loading: bool,
-    model_menu_open: bool,
+    /// The toolbar menu open under the composer, if any.
+    composer_menu: Option<ComposerMenu>,
+    /// The selected row of the slash menu.
+    slash_index: usize,
     pair_input: Entity<TextInput>,
     /// The current server is on this machine, so a rejected token can be replaced silently.
     server_is_local: bool,
@@ -149,9 +153,26 @@ impl Workspace {
             cx.subscribe_in(
                 &composer,
                 window,
-                |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::Submit = event {
-                        this.send_composer(window, cx);
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Submit => {
+                        if !this.slash_submit(window, cx) {
+                            this.send_composer(window, cx);
+                        }
+                    }
+                    InputEvent::Changed => {
+                        this.slash_index = 0;
+                        cx.notify();
+                    }
+                    InputEvent::Up => this.slash_move(-1, cx),
+                    InputEvent::Down => this.slash_move(1, cx),
+                    InputEvent::Complete => this.slash_complete(cx),
+                    InputEvent::Cancel => {
+                        if this.composer_menu.take().is_none()
+                            && this.composer.read(cx).text().starts_with('/')
+                        {
+                            this.composer.update(cx, |input, cx| input.set_text("", cx));
+                        }
+                        cx.notify();
                     }
                 },
             ),
@@ -161,7 +182,10 @@ impl Workspace {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Submit => this.commit_rename(window, cx),
                     InputEvent::Cancel => this.cancel_rename(window, cx),
-                    InputEvent::Complete | InputEvent::Changed => {}
+                    InputEvent::Complete
+                    | InputEvent::Changed
+                    | InputEvent::Up
+                    | InputEvent::Down => {}
                 },
             ),
             cx.subscribe_in(
@@ -172,6 +196,7 @@ impl Workspace {
                     InputEvent::Cancel => this.cancel_section(window, cx),
                     InputEvent::Complete => this.complete_section(cx),
                     InputEvent::Changed => cx.notify(),
+                    InputEvent::Up | InputEvent::Down => {}
                 },
             ),
             cx.subscribe_in(
@@ -221,7 +246,8 @@ impl Workspace {
             pull_requests: PullRequests::default(),
             providers: None,
             providers_loading: false,
-            model_menu_open: false,
+            composer_menu: None,
+            slash_index: 0,
             pair_input,
             server_is_local: false,
             repaired_once: false,
