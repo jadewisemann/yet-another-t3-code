@@ -589,6 +589,16 @@ pub struct ProviderStatus {
     pub message: Option<String>,
     #[serde(default)]
     pub install_url: Option<String>,
+    /// What to run in a terminal to install the CLI and to sign in to it.
+    #[serde(default)]
+    pub install_command: Option<String>,
+    #[serde(default)]
+    pub login_command: Option<String>,
+    /// Whether the CLI is signed in; `None` when it did not say.
+    #[serde(default)]
+    pub signed_in: Option<bool>,
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 pub fn providers_from(value: &Value) -> Vec<ProviderStatus> {

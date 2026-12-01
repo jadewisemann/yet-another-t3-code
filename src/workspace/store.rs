@@ -88,6 +88,9 @@ impl Workspace {
                     .map(|thread| (thread.id.clone(), thread))
                     .collect();
                 self.sort_projects();
+                // A snapshot is the whole shell. The completion marker only comes when the
+                // subscription asks for it, which this client does not.
+                self.shell_synced = true;
             }
             ShellStreamItem::Synchronized => self.shell_synced = true,
             ShellStreamItem::ProjectUpdated { project } => {

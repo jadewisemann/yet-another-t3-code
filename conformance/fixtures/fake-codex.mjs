@@ -25,6 +25,16 @@ if (args[0] === "app-server" && args.includes("--help")) {
   process.stdout.write("Usage: codex app-server [OPTIONS]\n\nOptions:\n  --listen <URL>\n  -h, --help\n");
   process.exit(0);
 }
+// `codex login status`: signed in, unless FAKE_CODEX_SIGNED_OUT is set.
+if (args[0] === "login" && args[1] === "status") {
+  log("argv", args);
+  if (process.env.FAKE_CODEX_SIGNED_OUT) {
+    process.stderr.write("Not logged in\n");
+    process.exit(1);
+  }
+  process.stderr.write("Logged in using ChatGPT\n");
+  process.exit(0);
+}
 // `codex mcp list --json` (after any --config flags): no MCP servers.
 if (args.includes("mcp") && args.includes("list")) {
   log("argv", args);

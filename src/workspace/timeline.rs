@@ -45,7 +45,6 @@ impl Workspace {
                             "Add a project folder to start."
                         }),
                 )
-                .child(self.render_setup(p, cx))
                 .into_any_element();
         }
         if !self.messages_loaded {

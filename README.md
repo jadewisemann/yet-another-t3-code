@@ -17,7 +17,7 @@
 - 대화 보기와 실시간 스트리밍, 메시지 보내기 (실행 중이면 대기열에 추가)
 - 새 스레드 시작 (같은 프로젝트에서 최근에 쓴 모델과 실행 모드를 재사용하고, 처음에는 Codex 기본 모델을 사용). 제목은 첫 메시지를 보고 Codex가 지어 줍니다.
 - **모델 선택**: 새 스레드를 시작할 때 입력창 아래의 모델 버튼을 누르면 Codex 모델(GPT-6 Astra, GPT-6.1 Sol, GPT-6 Luna)과 Claude 모델(Opus 5.5, Sonnet 5.5, Fable 5.2, Haiku 5.5) 목록이 열리고, `Cmd-Shift-M`은 다음 모델로 바로 넘어갑니다. 이 컴퓨터에 설치되지 않은 프로바이더의 모델은 고를 수 없고, 기본 모델도 설치된 프로바이더에서 고릅니다. 이미 시작한 스레드는 처음 고른 모델을 계속 씁니다.
-- **첫 실행 점검**: 스레드를 열지 않은 화면에 서버 연결, Codex CLI와 Claude Code의 설치 여부와 버전, 프로젝트 추가 여부를 보여 줍니다. 빠진 것이 있으면 무엇을 설치해야 하는지 함께 나오고, Check again으로 다시 확인합니다.
+- **첫 실행 안내**: 처음 실행하면 서버, 에이전트, 프로젝트의 세 단계를 차례로 안내합니다. 서버는 자동으로 시작되고, 시작하지 못하면 오류와 Try again 버튼이 나옵니다. 에이전트 단계는 Codex CLI와 Claude Code의 설치 여부, 버전, 로그인 여부(`codex login status`, `claude auth status`)를 보여 주고, 빠진 것이 있으면 설치 명령과 로그인 명령을 복사할 수 있게 보여 줍니다. 하나라도 준비되면 Continue로 넘어가고, 첫 프로젝트 폴더를 고르면 스레드 화면이 열립니다. 이미 프로젝트가 있는 서버라면 이 단계를 건너뜁니다.
 - **실패 이유 표시**: 에이전트를 시작하지 못했거나 턴이 실패하면, 그 이유가 대화에 빨간 상자로 나옵니다.
 - **worktree 스레드**: 새 스레드를 시작할 때 입력창 아래의 Project folder 버튼이나 `Cmd-Alt-W`로 New worktree를 고르면, 서버가 현재 HEAD에서 임시 브랜치(`t3/…`)를 만들고 `~/.yatt/server/worktrees/<저장소>/` 아래에 git worktree를 만든 뒤 그 안에서 에이전트를 실행합니다. 열린 스레드는 입력창 아래에 브랜치를 표시합니다.
 - **스레드 이름 변경**: `F2`, 헤더의 Rename 버튼, 제목이나 목록 항목 더블클릭
@@ -71,7 +71,7 @@ macOS 앱 안에 `yatt-server`가 `YATT.app/Contents/Resources/yatt-server`로 �
 yatt-server auth pairing create    # T3 Code 서버라면 `t3 pair`
 ```
 
-출력된 `http://…/pair#token=…` 링크를 YATT 첫 화면에 붙여 넣고 Enter를 누르면 연결됩니다. 터미널에서 `yatt pair <링크>`로 해도 됩니다. 발급된 토큰은 설정 폴더의 `connection.json`에 저장되며 30일 동안 유효합니다. 만료되면 앱이 다시 페어링 화면을 보여 줍니다.
+출력된 `http://…/pair#token=…` 링크를 YATT 첫 화면 왼쪽 아래의 Connect to another server…를 눌러 나오는 칸에 붙여 넣고 Enter를 누르면 연결됩니다. 터미널에서 `yatt pair <링크>`로 해도 됩니다. 발급된 토큰은 설정 폴더의 `connection.json`에 저장되며 30일 동안 유효합니다. 만료되면 앱이 다시 페어링 화면을 보여 줍니다.
 
 `T3_SERVER_URL`과 `T3_TOKEN` 환경 변수를 지정하면 저장된 연결 대신 그 값을 사용합니다.
 

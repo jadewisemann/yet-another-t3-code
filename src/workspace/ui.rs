@@ -51,3 +51,22 @@ pub(super) fn button(id: &'static str, label: String, p: Palette) -> gpui::State
         .hover(move |s| s.bg(p.row_hover))
         .child(label)
 }
+
+/// The main action of a screen: filled, so it stands out from the other buttons.
+pub(super) fn primary_button(
+    id: &'static str,
+    label: String,
+    p: Palette,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .text_sm()
+        .cursor_pointer()
+        .bg(p.text)
+        .text_color(p.background)
+        .hover(|s| s.opacity(0.85))
+        .child(label)
+}

@@ -20,6 +20,6 @@
 
 ## 프로바이더와 실행 실패
 
-- EXT-8. `yatt.getProviders`(인자 없음)는 Codex CLI와 Claude Code를 실행할 수 있는지 돌려줍니다. 값은 `{providers: [{instanceId, driver, label, command, installed, binaryPath?, version?, message?, installUrl}], path}`입니다. 실행 파일은 `YATT_CODEX_BIN`/`YATT_CLAUDE_BIN`, 없으면 `PATH`에서 찾고, `--version`이 10초 안에 성공해야 `installed`가 참입니다. 찾지 못했거나 실행되지 않으면 `message`에 이유를 담습니다. 부를 때마다 다시 확인합니다.
+- EXT-8. `yatt.getProviders`(인자 없음)는 Codex CLI와 Claude Code를 실행할 수 있는지 돌려줍니다. 값은 `{providers: [{instanceId, driver, label, command, installed, binaryPath?, version?, message?, installUrl, installCommand, loginCommand, signedIn, account?}], path}`입니다. 실행 파일은 `YATT_CODEX_BIN`/`YATT_CLAUDE_BIN`, 없으면 `PATH`에서 찾고, `--version`이 10초 안에 성공해야 `installed`가 참입니다. 찾지 못했거나 실행되지 않으면 `message`에 이유를 담습니다. 설치되어 있으면 Codex는 `codex login status`, Claude Code는 `claude auth status`로 로그인 여부를 확인해서 `signedIn`에 담고, 읽을 수 있는 답이 없으면 `null`로 둡니다. 로그인하지 않았으면 `message`에 `loginCommand`를 실행하라고 적습니다. `installCommand`와 `loginCommand`는 터미널에서 실행할 설치 명령과 로그인 명령입니다. 부를 때마다 다시 확인합니다.
 - EXT-9. `yatt-server serve`는 시작할 때 로그인 셸(`$SHELL -ilc`)이 설정하는 `PATH`와 `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.claude/local` 같은 설치 폴더를 자기 `PATH` 뒤에 붙입니다. 이미 있던 항목이 앞에 남으므로 먼저 찾힙니다. Finder에서 연 앱은 launchd의 짧은 `PATH`만 받기 때문입니다. `YATT_SKIP_LOGIN_PATH=1`이면 하지 않습니다.
 - EXT-10. 실행이 시작되지 못하거나 프로바이더가 턴을 실패로 끝내면, 서버는 실행을 `failed`로 끝내기 전에 `type: "error"` 턴 항목을 남기고 `failure.message`에 이유를 적습니다. 실행 파일이 없을 때는 무엇을 설치해야 하는지, Claude Code가 실패한 결과(`result`)를 보냈을 때는 그 문구, Codex가 `turn.error.message`를 보냈을 때는 그 문구가 들어갑니다.

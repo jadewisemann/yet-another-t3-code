@@ -101,3 +101,44 @@ func TestMissingAgentFailsWithErrorItem(t *testing.T) {
 	}
 	t.Fatal("no error item")
 }
+
+func TestReadSignIn(t *testing.T) {
+	cases := []struct {
+		driver, output string
+		succeeded      bool
+		want           string // "yes", "no", or "" for unknown
+		account        string
+	}{
+		{"codex", "Logged in using ChatGPT\n", true, "yes", "ChatGPT"},
+		{"codex", "Not logged in\n", false, "no", ""},
+		{"codex", "error: unrecognized subcommand 'login'\n", false, "", ""},
+		{claudeDriver, `{"loggedIn": true, "authMethod": "claude.ai", "email": "a@example.com"}`, true, "yes", "a@example.com"},
+		{claudeDriver, `{"loggedIn": false}`, false, "no", ""},
+		{claudeDriver, "Unknown command: auth\n", false, "", ""},
+	}
+	for _, c := range cases {
+		got, account := readSignIn(c.driver, c.output, c.succeeded)
+		state := ""
+		if got != nil && *got {
+			state = "yes"
+		} else if got != nil {
+			state = "no"
+		}
+		if state != c.want || account != c.account {
+			t.Errorf("readSignIn(%s, %q) = %q, %q; want %q, %q", c.driver, c.output, state, account, c.want, c.account)
+		}
+	}
+}
+
+func TestProbeProviderSignedOut(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "codex")
+	script := "#!/bin/sh\nif [ \"$1\" = login ]; then echo 'Not logged in'; exit 1; fi\necho 'codex-cli 1.0'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("YATT_TEST_BIN", bin)
+	st := probeProvider("codex", "codex", "Codex CLI", "codex", "", "YATT_TEST_BIN")
+	if !st.Installed || st.SignedIn == nil || *st.SignedIn || !strings.Contains(st.Message, "codex login") {
+		t.Fatalf("signed-out codex: %+v", st)
+	}
+}

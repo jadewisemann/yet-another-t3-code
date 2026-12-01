@@ -78,6 +78,14 @@ pub struct Workspace {
     projects: Vec<ProjectShell>,
     threads: HashMap<String, ThreadShell>,
     shell_synced: bool,
+    /// No connection was saved at launch, so the window starts on the onboarding steps.
+    first_run: bool,
+    /// The user went past the agent step with at least one agent ready.
+    agents_continued: bool,
+    /// The onboarding server step shows the pairing link field.
+    remote_open: bool,
+    /// The setup command last copied, to say so on its button.
+    copied_command: Option<String>,
     selected_thread: Option<String>,
     /// Set while composing the first message of a new thread in this project.
     draft_project: Option<String>,
@@ -185,6 +193,10 @@ impl Workspace {
             projects: Vec::new(),
             threads: HashMap::new(),
             shell_synced: false,
+            first_run: false,
+            agents_continued: false,
+            remote_open: false,
+            copied_command: None,
             selected_thread: None,
             draft_project: None,
             new_thread_model: None,
@@ -223,7 +235,7 @@ impl Workspace {
         match config::load_connection() {
             Some(connection) => this.start_server_and_connect(connection, window, cx),
             None => {
-                window.focus(&this.pair_input.focus_handle(cx));
+                this.first_run = true;
                 this.pair_local(window, cx);
             }
         }
@@ -384,13 +396,8 @@ impl Render for Workspace {
             .text_size(px(font_size))
             .when_some(ui_font, |el, font| el.font_family(font));
 
-        let pairing_message = match &self.status {
-            Status::NeedsPairing(message) => Some(message.clone()),
-            Status::Pairing | Status::PairingLocal => Some(None),
-            _ => None,
-        };
-        if let Some(message) = pairing_message {
-            return root.child(self.render_pairing(message.as_deref(), p, cx));
+        if let Some(step) = self.onboarding_step() {
+            return root.child(self.render_onboarding(step, p, window, cx));
         }
 
         let main = div()

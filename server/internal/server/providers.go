@@ -129,6 +129,15 @@ type providerStatus struct {
 	// with what to do about it.
 	Message    string `json:"message,omitempty"`
 	InstallURL string `json:"installUrl"`
+	// InstallCommand and LoginCommand are what to run in a terminal to
+	// install the CLI and to sign in to it.
+	InstallCommand string `json:"installCommand"`
+	LoginCommand   string `json:"loginCommand"`
+	// SignedIn is whether the CLI has an account to run with, or null when
+	// the CLI did not say.
+	SignedIn *bool `json:"signedIn"`
+	// Account describes the sign-in, such as the method or the email.
+	Account string `json:"account,omitempty"`
 }
 
 // resolveBinary finds the executable an agent runs: an absolute override as
@@ -146,8 +155,15 @@ func resolveBinary(name string) string {
 	return ""
 }
 
+// setupCommands are the install and sign-in commands shown for each driver.
+var setupCommands = map[string][2]string{
+	"codex":      {"npm install -g @openai/codex", "codex login"},
+	claudeDriver: {"npm install -g @anthropic-ai/claude-code", "claude"},
+}
+
 func probeProvider(instance, driver, label, command, installURL, envVar string) providerStatus {
 	st := providerStatus{InstanceID: instance, Driver: driver, Label: label, Command: command, InstallURL: installURL}
+	st.InstallCommand, st.LoginCommand = setupCommands[driver][0], setupCommands[driver][1]
 	if b := os.Getenv(envVar); b != "" {
 		command = b
 		st.Command = b
@@ -182,7 +198,63 @@ func probeProvider(instance, driver, label, command, installURL, envVar string) 
 		text = text[:i]
 	}
 	st.Version = text
+	st.SignedIn, st.Account = signInStatus(driver, path)
+	if st.SignedIn != nil && !*st.SignedIn {
+		st.Message = "Not signed in. Run `" + st.LoginCommand + "` in a terminal and sign in, then check again."
+	}
 	return st
+}
+
+// signInStatus asks an agent CLI whether it has an account to run with:
+// `codex login status` for Codex and `claude auth status` for Claude Code.
+// It returns nil when the CLI gives no answer it can read, so an older CLI
+// without the command is not reported as signed out.
+func signInStatus(driver, path string) (*bool, string) {
+	args := []string{"login", "status"}
+	if driver == claudeDriver {
+		args = []string{"auth", "status"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Stdin = nil
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, ""
+	}
+	return readSignIn(driver, out.String(), err == nil)
+}
+
+// readSignIn reads the output of a sign-in status command.
+func readSignIn(driver, output string, succeeded bool) (*bool, string) {
+	yes, no := true, false
+	text := strings.TrimSpace(output)
+	var status struct {
+		LoggedIn   *bool  `json:"loggedIn"`
+		Email      string `json:"email"`
+		AuthMethod string `json:"authMethod"`
+	}
+	if json.Unmarshal([]byte(text), &status) == nil && status.LoggedIn != nil {
+		account := status.Email
+		if account == "" {
+			account = status.AuthMethod
+		}
+		return status.LoggedIn, account
+	}
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "not logged in") || strings.Contains(lower, "not signed in") {
+		return &no, ""
+	}
+	// `codex login status` exits 0 and prints how it is logged in.
+	if driver == "codex" && succeeded && strings.Contains(lower, "logged in") {
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			text = text[:i]
+		}
+		return &yes, strings.TrimPrefix(text, "Logged in using ")
+	}
+	return nil, ""
 }
 
 // detectProviders checks both agent CLIs at once.
