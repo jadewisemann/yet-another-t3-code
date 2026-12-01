@@ -20,6 +20,7 @@ mod onboarding;
 mod palette;
 mod respond;
 mod review;
+mod settings;
 mod shortcuts;
 mod sidebar;
 mod slash;
@@ -143,6 +144,11 @@ pub struct Workspace {
     /// cannot (T3 Code itself).
     providers: Option<Vec<protocol::ProviderStatus>>,
     providers_loading: bool,
+    /// The settings screen's page, while it is open.
+    settings: Option<settings::SettingsPage>,
+    settings_focus: FocusHandle,
+    /// The server log as the Server page last read it.
+    server_log: String,
     /// Quick open or the command palette, while it is open.
     palette: Option<palette::PaletteState>,
     /// The sidebar's right-click menu: the thread and where it opened.
@@ -280,6 +286,9 @@ impl Workspace {
             pull_requests: PullRequests::default(),
             providers: None,
             providers_loading: false,
+            settings: None,
+            settings_focus: cx.focus_handle(),
+            server_log: String::new(),
             palette: None,
             thread_menu: None,
             composer_menu: None,
@@ -308,7 +317,12 @@ impl Workspace {
         let (tx, rx) = async_channel::unbounded();
         self.server_is_local = local::is_local(&connection);
         self.server_url = Some(connection.server_url.trim_end_matches('/').to_string());
-        self.rpc = Some(rpc::start(connection, tx));
+        let rpc = rpc::start(connection, tx);
+        // A new connection (after a restart) follows the thread that is open.
+        if self.selected_thread.is_some() {
+            rpc.subscribe_thread(self.selected_thread.clone());
+        }
+        self.rpc = Some(rpc);
         self.status = Status::Connecting;
         self._rpc_task = Some(cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = rx.recv().await {
@@ -454,6 +468,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::decline_request))
             .on_action(cx.listener(Self::next_waiting))
             .on_action(cx.listener(Self::quick_open))
+            .on_action(cx.listener(Self::toggle_settings))
             .on_action(cx.listener(Self::next_file))
             .on_action(cx.listener(Self::previous_file))
             .on_mouse_move(
@@ -512,6 +527,9 @@ impl Render for Workspace {
         )
         .when(self.shortcuts_visible, |el| {
             el.child(self.render_shortcuts(p, window))
+        })
+        .when_some(self.settings, |el, page| {
+            el.child(self.render_settings(page, p, window, cx))
         })
         .children(self.render_thread_menu(p, window, cx))
         .children(self.render_palette(p, window, cx))

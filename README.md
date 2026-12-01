@@ -81,7 +81,7 @@ yatt-server auth pairing create    # T3 Code 서버라면 `t3 pair`
 
 ## 설정
 
-설정 폴더는 macOS에서 `~/Library/Application Support/yatt`, Linux에서 `~/.config/yatt`입니다 (`YATT_CONFIG_DIR`로 변경 가능, 이전 이름 `YAT3_CONFIG_DIR`도 인식). `Cmd-,`로 폴더를 열 수 있고, 파일을 고친 뒤 `Cmd-Shift-,`를 누르면 다시 불러옵니다.
+설정 폴더는 macOS에서 `~/Library/Application Support/yatt`, Linux에서 `~/.config/yatt`입니다 (`YATT_CONFIG_DIR`로 변경 가능, 이전 이름 `YAT3_CONFIG_DIR`도 인식). `Cmd-,`를 누르면 설정 화면이 열립니다. 설정 화면에는 네 페이지가 있습니다. Agents에서는 에이전트 CLI의 설치 상태와 설치 명령을 확인하고 새 스레드의 모델과 폴더를 고를 수 있습니다. Server에서는 주소와 서버 로그를 보고 서버를 다시 시작하거나 다른 서버에 연결할 수 있습니다. Keymap과 Appearance에서는 현재 단축키와 테마 값을 보고 `keymap.json`, `theme.json`을 바로 열 수 있습니다. 설정 폴더는 설정 화면 왼쪽 아래에서 열 수 있고, 파일을 고친 뒤 `Cmd-Shift-,`를 누르면 다시 불러옵니다. 설정 화면은 Esc로 닫습니다.
 
 ### 단축키: `keymap.json`
 
@@ -121,7 +121,8 @@ Zed와 같은 형식입니다. 기본값 위에 덧붙이며, `null`로 지정�
 | 스레드의 PR 열기 | `yatt::OpenPullRequest` | `cmd-alt-p` |
 | 단축키 목록 | `yatt::ToggleShortcuts` | `cmd-/` |
 | 설정 다시 불러오기 | `yatt::ReloadConfig` | `cmd-shift-,` |
-| 설정 폴더 열기 | `yatt::OpenConfigFolder` | `cmd-,` |
+| 설정 화면 열기 / 닫기 | `yatt::OpenSettings` | `cmd-,` |
+| 설정 폴더 열기 | `yatt::OpenConfigFolder` | (설정 화면, 명령 팔레트) |
 | 연결 해제 후 다시 페어링 | `yatt::Disconnect` | (메뉴) |
 
 입력창 안의 편집 키(`text_input::Submit`, `text_input::Cancel` 등)도 `"context": "TextInput"`으로 바꿀 수 있습니다.

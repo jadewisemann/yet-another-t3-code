@@ -645,6 +645,9 @@ pub struct ProviderStatus {
     pub installed: bool,
     #[serde(default)]
     pub version: Option<String>,
+    /// Where the server found the CLI.
+    #[serde(default)]
+    pub binary_path: Option<String>,
     #[serde(default)]
     pub message: Option<String>,
     #[serde(default)]

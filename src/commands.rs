@@ -145,6 +145,7 @@ pub static COMMANDS: &[Command] = &[
     ),
     Command::new("help", "Show shortcuts", boxed::<ToggleShortcuts>),
     Command::new("reload-config", "Reload config", boxed::<ReloadConfig>),
+    Command::new("settings", "Settings", boxed::<OpenSettings>),
     Command::new(
         "config-folder",
         "Open config folder",

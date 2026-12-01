@@ -513,18 +513,7 @@ impl Workspace {
                 _ => "Installed".to_string(),
             }
         };
-        let mut commands: Vec<(String, &str)> = Vec::new();
-        if !provider.installed {
-            if let Some(c) = provider.install_command.clone().filter(|c| !c.is_empty()) {
-                commands.push((c, "Install"));
-            }
-        }
-        if !usable {
-            if let Some(c) = provider.login_command.clone().filter(|c| !c.is_empty()) {
-                commands.push((c, "Sign in"));
-            }
-        }
-        let id = provider.instance_id.clone();
+        let commands = self.setup_commands(provider);
         div()
             .px_4()
             .py_3()
@@ -547,49 +536,76 @@ impl Workspace {
                     .children(
                         commands
                             .into_iter()
-                            .enumerate()
-                            .map(|(i, (command, what))| {
-                                let copied =
-                                    self.copied_command.as_deref() == Some(command.as_str());
-                                let copy = command.clone();
-                                div()
-                                    .mt_1()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div().w(px(52.)).text_xs().text_color(p.muted).child(what),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded_md()
-                                            .bg(p.background)
-                                            .text_sm()
-                                            .when_some(
-                                                cx.global::<Theme>().code_font.clone(),
-                                                |el, font| el.font_family(font),
-                                            )
-                                            .child(command),
-                                    )
-                                    .child(
-                                        dynamic_button(
-                                            format!("copy-{id}-{i}"),
-                                            if copied { "Copied" } else { "Copy" }.into(),
-                                            p,
-                                        )
-                                        .text_xs()
-                                        .on_click(
-                                            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                                this.copy_command(copy.clone(), cx)
-                                            }),
-                                        ),
-                                    )
-                            }),
+                            .map(|(command, what)| self.render_copy_command(command, what, p, cx)),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// The commands that would make an agent usable: install it, then sign in.
+    pub(super) fn setup_commands(
+        &self,
+        provider: &protocol::ProviderStatus,
+    ) -> Vec<(String, &'static str)> {
+        let usable = provider.installed && provider.signed_in != Some(false);
+        let mut commands = Vec::new();
+        if !provider.installed
+            && let Some(c) = provider.install_command.clone().filter(|c| !c.is_empty())
+        {
+            commands.push((c, "Install"));
+        }
+        if !usable && let Some(c) = provider.login_command.clone().filter(|c| !c.is_empty()) {
+            commands.push((c, "Sign in"));
+        }
+        commands
+    }
+
+    /// A command to run in a terminal, with a Copy button.
+    pub(super) fn render_copy_command(
+        &self,
+        command: String,
+        what: &str,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let copied = self.copied_command.as_deref() == Some(command.as_str());
+        let copy = command.clone();
+        div()
+            .mt_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(52.))
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(what.to_string()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(p.background)
+                    .text_sm()
+                    .when_some(cx.global::<Theme>().code_font.clone(), |el, font| {
+                        el.font_family(font)
+                    })
+                    .child(command.clone()),
+            )
+            .child(
+                dynamic_button(
+                    format!("copy-{command}"),
+                    if copied { "Copied" } else { "Copy" }.into(),
+                    p,
+                )
+                .text_xs()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.copy_command(copy.clone(), cx)
+                })),
             )
             .into_any_element()
     }

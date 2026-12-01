@@ -61,6 +61,8 @@ actions!(
         DeclineRequest,
         /// Open the next thread that waits for an approval or an answer.
         NextWaiting,
+        /// Open or close the settings screen.
+        OpenSettings,
         /// Find a thread by title, project or section.
         QuickOpen,
         /// Show the next file in the review panel.
@@ -167,7 +169,8 @@ fn default_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-alt-p", OpenPullRequest, Some("Workspace")),
         KeyBinding::new("secondary-/", ToggleShortcuts, Some("Workspace")),
         KeyBinding::new("secondary-shift-,", ReloadConfig, Some("Workspace")),
-        KeyBinding::new("secondary-,", OpenConfigFolder, Some("Workspace")),
+        KeyBinding::new("secondary-,", OpenSettings, Some("Workspace")),
+        KeyBinding::new("escape", OpenSettings, Some("Settings")),
         KeyBinding::new("secondary-q", Quit, None),
     ];
     if cfg!(target_os = "macos") {
